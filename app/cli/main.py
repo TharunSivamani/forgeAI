@@ -82,8 +82,16 @@ async def _chat(args: argparse.Namespace) -> None:
         set_profile_override(args.profile)
     resolved = resolve_llm_config(args.profile)
 
-    if args.session:
-        session_id = args.session
+    session_arg = args.session
+    if not session_arg and getattr(args, "continue_last", False):
+        recent = storage.recent_sessions_with_messages(user_id, project_root=project_root, limit=1)
+        if recent:
+            session_arg = recent[0]["session_id"]
+        else:
+            print("No earlier chat for this folder; starting a new one.")
+
+    if session_arg:
+        session_id = session_arg
         session = storage.get_session(session_id)
         if not session or session["user_id"] != user_id:
             raise SystemExit(f"Session not found: {session_id}")
@@ -353,6 +361,9 @@ def main(argv: list[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("tools", help="List autodiscovered tools")
+    new_tool = sub.add_parser("new-tool", help="Scaffold a tool under app/tools/")
+    new_tool.add_argument("name", help="Lowercase name, e.g. weather")
+    sub.add_parser("doctor", help="Check setup: LLM, sandbox, browser, data folder")
     sub.add_parser("sessions", help="List sessions")
     sub.add_parser("whoami", help="Show current user + LLM profile + sandbox")
 
@@ -392,6 +403,13 @@ def main(argv: list[str] | None = None) -> None:
     chat.add_argument("message", nargs="?", help="Optional one-shot message")
     chat.add_argument("--session", help="Existing session id")
     chat.add_argument(
+        "-c",
+        "--continue",
+        dest="continue_last",
+        action="store_true",
+        help="Continue the latest chat for this folder",
+    )
+    chat.add_argument(
         "--project",
         default=None,
         help="Project root on disk (default: current working directory)",
@@ -411,6 +429,21 @@ def main(argv: list[str] | None = None) -> None:
     command = args.command or "chat"
     if command == "tools":
         cmd_tools(args)
+    elif command == "new-tool":
+        from app.cli.new_tool import create_tool
+
+        try:
+            folder = create_tool(args.name)
+        except (ValueError, FileExistsError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(f"Created {folder}. Edit tool.py, then run: forge tools")
+    elif command == "doctor":
+        from app.cli.banner import ensure_utf8_stdio
+        from app.cli.doctor import run_doctor
+
+        ensure_utf8_stdio()
+        if not asyncio.run(run_doctor()):
+            raise SystemExit(1)
     elif command == "sessions":
         cmd_sessions(args)
     elif command == "whoami":

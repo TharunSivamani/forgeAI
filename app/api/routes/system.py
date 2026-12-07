@@ -29,7 +29,7 @@ async def health():
 
 
 @router.post("/system/browse-folder")
-async def browse_folder(user_id: str = Depends(resolve_user_id)):
+async def browse_folder(user_id: str = Depends(resolve_user_id)):  # noqa: ARG001
     """
     Open a native OS folder picker on the machine running the API.
     Returns the absolute path, or cancelled=true if the user dismissed the dialog.

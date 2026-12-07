@@ -52,7 +52,7 @@ def validate_tool_arguments(tool_name: str, kwargs: dict[str, Any]) -> dict[str,
         for key in required:
             if key not in cleaned or cleaned[key] is None:
                 missing.append(str(key))
-            elif isinstance(cleaned[key], str) and not cleaned[key].strip() and key != "content":
+            elif isinstance(cleaned[key], str) and not cleaned[key].strip() and key != "content":  # noqa: SIM102
                 # empty path/query etc. is invalid; content may be intentionally empty
                 if key in {"path", "command", "query", "expression", "code", "action"}:
                     missing.append(str(key))

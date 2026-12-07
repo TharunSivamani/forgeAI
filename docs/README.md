@@ -15,3 +15,4 @@ Architecture and developer notes for ForgeAI.
 - Sequence diagrams for kernel execution
 - Contribution guide
 - OpenAPI export from FastAPI (`/docs`)
+- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — setup, layout, adding tools

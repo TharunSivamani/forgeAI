@@ -13,6 +13,18 @@ function withKey(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(API_KEY)}`;
 }
 
+/** FastAPI errors arrive as {"detail": "..."}; show just the message. */
+async function toError(response: Response): Promise<Error> {
+  const text = await response.text();
+  try {
+    const detail = (JSON.parse(text) as { detail?: unknown }).detail;
+    if (typeof detail === "string") return new Error(detail);
+  } catch {
+    // not JSON
+  }
+  return new Error(text || `HTTP ${response.status}`);
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -29,7 +41,7 @@ async function request<T>(
     cache: "no-store",
   });
   if (!response.ok) {
-    throw new Error((await response.text()) || `HTTP ${response.status}`);
+    throw await toError(response);
   }
   if (response.status === 204) return undefined as T;
   const text = await response.text();
@@ -190,6 +202,12 @@ export const api = {
       },
       userId,
     ),
+  deleteLastTurn: (sessionId: string, userId?: string) =>
+    request<{ content: string; attachments: string[] }>(
+      `/sessions/${sessionId}/messages/last-turn`,
+      { method: "DELETE" },
+      userId,
+    ),
   cancelChat: (sessionId: string, userId?: string) =>
     request<{ cancelled: boolean; session_id: string }>(
       `/sessions/${sessionId}/chat/cancel`,
@@ -254,7 +272,7 @@ export const api = {
       headers: { ...authHeaders, ...(userId ? { "X-Forge-User": userId } : {}) },
       body,
     });
-    if (!response.ok) throw new Error(await response.text());
+    if (!response.ok) throw await toError(response);
     return response.json() as Promise<{
       filename: string;
       bytes: number;

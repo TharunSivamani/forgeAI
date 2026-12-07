@@ -52,11 +52,17 @@ class ReadFileTool(BaseTool):
             start_idx = max(offset - 1, 0)
             chunk = lines[start_idx : start_idx + limit]
             numbered = "\n".join(f"{start_idx + i + 1}|{line}" for i, line in enumerate(chunk))
+            end = start_idx + len(chunk)
+            if start_idx or end < len(lines):
+                numbered += (
+                    f"\n… showing lines {start_idx + 1}-{end} of {len(lines)}; "
+                    "use offset/limit to read more."
+                )
             return ToolResult(
                 success=True,
                 output=numbered,
                 execution_time=time.perf_counter() - start,
-                metadata={"path": path, "lines": len(chunk)},
+                metadata={"path": path, "lines": len(chunk), "total_lines": len(lines)},
             )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(

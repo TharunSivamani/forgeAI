@@ -25,7 +25,7 @@ def _session() -> str:
     return storage.create_session(settings.DEFAULT_USER_ID)["session_id"]
 
 
-@pytest.mark.parametrize("name", ["../../evil.txt", "..\..\evil.txt", "/tmp/evil.txt"])
+@pytest.mark.parametrize("name", ["../../evil.txt", r"..\..\evil.txt", "/tmp/evil.txt"])
 def test_upload_name_cannot_escape(name):
     session_id = _session()
     response = _upload(session_id, name)

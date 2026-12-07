@@ -3,6 +3,7 @@ import time
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
+from app.tools.files_common import unified_diff
 from app.tools.workspace_paths import resolve_in_workspace
 
 manifest = ToolManifest(
@@ -73,7 +74,11 @@ class PatchTool(BaseTool):
                 success=True,
                 output=f"Patched {path} ({count if replace_all else 1} replacement(s))",
                 execution_time=time.perf_counter() - start,
-                metadata={"path": path, "replacements": count if replace_all else 1},
+                metadata={
+                    "path": path,
+                    "replacements": count if replace_all else 1,
+                    "diff": unified_diff(text, updated, path),
+                },
             )
         except Exception as exc:  # noqa: BLE001
             return ToolResult(

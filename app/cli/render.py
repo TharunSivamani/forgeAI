@@ -26,7 +26,6 @@ import json
 import re
 import sys
 
-
 # ─── glyphs (UTF-8 with ASCII fallback for legacy code pages) ────────────────
 
 
@@ -216,10 +215,10 @@ def render_markdown(text: str, indent: str = "  ") -> None:
 
 # ─── tool activity summaries ─────────────────────────────────────────────────
 
-_ARG_KEYS = ("command", "code", "expression", "query", "path", "url", "action")
+_ARG_KEYS = ("command", "pattern", "code", "expression", "query", "path", "url", "action")
 
 
-def summarize_args(tool: str, args: dict) -> str:
+def summarize_args(args: dict) -> str:
     """One-line preview of a tool call's most relevant argument."""
     args = {k: v for k, v in (args or {}).items() if not k.startswith("_")}
     for key in _ARG_KEYS:
@@ -247,6 +246,24 @@ def _clip(text: str, width: int) -> str:
     if len(text) <= width:
         return text
     return text[: width - 1] + "…"
+
+
+def print_diff(diff: str, indent: str = "     ", max_lines: int = 20) -> None:
+    lines = [line for line in diff.splitlines() if not line.startswith(("--- ", "+++ "))]
+    for line in lines[:max_lines]:
+        if line.startswith("+"):
+            print(indent + green(_clip_line(line)))
+        elif line.startswith("-"):
+            print(indent + red(_clip_line(line)))
+        else:
+            print(indent + dim(_clip_line(line)))
+    if len(lines) > max_lines:
+        print(indent + dim(f"… {len(lines) - max_lines} more lines"))
+
+
+def _clip_line(line: str, width: int = 100) -> str:
+    """Like _clip, but keeps the leading spaces that matter in code."""
+    return line if len(line) <= width else line[: width - 1] + "…"
 
 
 # ─── live turn printer ───────────────────────────────────────────────────────
@@ -307,7 +324,7 @@ class TurnPrinter:
         self._end_segment()
         self._header()
         name = payload.get("tool", "tool")
-        preview = summarize_args(name, payload.get("arguments") or {})
+        preview = summarize_args(payload.get("arguments") or {})
         print()
         line = f"{self.indent}{cyan(G['run'])} {bold(name)}"
         if preview:
@@ -319,6 +336,8 @@ class TurnPrinter:
         mark = green(G["check"]) if ok else red(G["cross"])
         summary = summarize_result(payload)
         print(f"{self.indent}  {dim(G['result'])} {mark} {dim(summary)}")
+        if payload.get("diff"):
+            print_diff(str(payload["diff"]), indent=self.indent + "     ")
 
     def finish(self) -> None:
         self._end_segment()

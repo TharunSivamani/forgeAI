@@ -11,6 +11,7 @@ from app.core.logger import logger
 from app.llm.base import BaseLLM, DeltaCallback, LLMResponse
 from app.llm.factory import get_llm
 from app.llm.profiles import resolve_llm_config
+from app.llm.retry import with_retries
 from app.runtime.events import event_bus
 
 
@@ -83,7 +84,9 @@ class LLMRouter:
                         "provider": provider_name,
                         "profile": resolved.profile_name,
                         "model": resolved.model if provider_name == resolved.provider else None,
-                        "base_url": resolved.base_url if provider_name == resolved.provider else None,
+                        "base_url": resolved.base_url
+                        if provider_name == resolved.provider
+                        else None,
                     },
                 )
                 if provider_name == resolved.provider:
@@ -110,11 +113,14 @@ class LLMRouter:
                             profile_name=None,
                         )
                     )
-                result = await provider.chat(
-                    messages,
-                    tools=tools,
-                    system=system,
-                    on_delta=on_delta,
+                result = await with_retries(
+                    lambda delta, llm=provider: llm.chat(
+                        messages,
+                        tools=tools,
+                        system=system,
+                        on_delta=delta,
+                    ),
+                    on_delta,
                 )
                 if tools and not result.tool_calls and result.content:
                     parsed = self._parse_json_tool_decision(result.content)

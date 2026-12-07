@@ -142,7 +142,7 @@ class OllamaProvider(BaseLLM):
         completion_tokens = 0
         last_chunk: dict[str, Any] = {}
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
+        async with httpx.AsyncClient(timeout=settings.LLM_TIMEOUT_SECONDS) as client:  # noqa: SIM117
             async with client.stream(
                 "POST",
                 f"{self.base_url}/api/chat",

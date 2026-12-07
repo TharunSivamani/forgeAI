@@ -106,10 +106,7 @@ class RestrictedPythonEvaluator(ast.NodeVisitor):
         return {self.visit(elt) for elt in node.elts}
 
     def visit_Dict(self, node: ast.Dict) -> dict:
-        return {
-            self.visit(key): self.visit(value)
-            for key, value in zip(node.keys, node.values)
-        }
+        return {self.visit(key): self.visit(value) for key, value in zip(node.keys, node.values)}
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> Any:
         op_type = type(node.op)

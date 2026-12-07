@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agents.errors import ChatBusy, ChatCancelled
+from app.agents.prompt import build_system_prompt
 from app.core.config import settings
 from app.core.logger import logger
 from app.kernel.kernel import ExecutionKernel
@@ -21,35 +22,16 @@ from app.storage.paths import paths
 from app.tools.context import session_context_scope
 from app.tools.loader import load_plugins, registry
 
-SYSTEM_PROMPT = """You are ForgeAI, a coding and operations agent with tools.
-
-When a project folder is open, file/terminal/python tools run inside that project root.
-Paths are relative to the project root (e.g. "README.md", "src/app.py"), never absolute host paths unless the user gave them.
-
-## How to use tools
-- Call tools via the function-calling API with the exact argument names in each tool schema.
-- Prefer read_file / write_file / patch for file edits. Do NOT use terminal echo/heredoc/sed for edits.
-- Use terminal for running commands (ls/dir, git, pytest, npm, etc.) within the allowlist.
-- Use filesystem only for list/read/write convenience; prefer read_file/write_file/patch when editing code.
-- After tool results arrive, continue: call more tools if needed, or give a clear final answer with NO tool call.
-- If a tool fails, read the error, adjust arguments, and retry when useful.
-- Do not invent tool names or argument keys that are not in the schemas.
-
-## Style
-- Be concise in the final answer.
-- You may reason internally; keep the user-facing answer clear.
-- You can see images attached to user messages when provided.
-"""
-
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 _QUEUE_MAXSIZE = 10_000
 _TOOL_RESULT_MAX_CHARS = 8000
 _CHARS_PER_TOKEN = 4
 _TOKENS_PER_IMAGE = 1000
+_COMPACT_MAX_CHARS = 60_000
 
 
 @lru_cache(maxsize=16)
-def _encode_file(path: str, mtime_ns: int, size: int) -> str:
+def _encode_file(path: str, mtime_ns: int, size: int) -> str:  # noqa: ARG001
     """Base64 of a file; mtime and size are part of the key so edits invalidate it."""
     return base64.b64encode(Path(path).read_bytes()).decode("ascii")
 
@@ -94,6 +76,7 @@ def _serialize_result(result: ToolResult) -> str:
             "success": result.success,
             "output": output[:6000] + " …[truncated]",
             "error": (result.error or "")[:1000] or None,
+            "metadata": {"diff": (result.metadata.get("diff") or "")[:1500]},
         }
     )
 
@@ -183,9 +166,15 @@ class ChatLoop:
         *,
         user_id: str,
     ) -> list[dict[str, Any]]:
+        rows = storage.list_messages(session_id)
+        # A compaction summary replaces everything before it.
+        for index in range(len(rows) - 1, -1, -1):
+            if (rows[index].get("metadata") or {}).get("compaction"):
+                rows = rows[index:]
+                break
         messages = [
             message
-            for row in storage.list_messages(session_id)
+            for row in rows
             if (message := self._to_message(row, session_id=session_id, user_id=user_id))
         ]
         return self._answer_orphaned_tool_calls(messages)
@@ -226,9 +215,7 @@ class ChatLoop:
                     encoded = self._image_b64(
                         str(paths.uploads_path(user_id, session_id) / attachment["name"])
                     )
-                    path = str(
-                        paths.uploads_path(user_id, session_id) / attachment["name"]
-                    )
+                    path = str(paths.uploads_path(user_id, session_id) / attachment["name"])
                 if encoded:
                     mime = attachment.get("mime") or mimetypes.guess_type(path)[0]
                     if not mime or not str(mime).startswith("image/"):
@@ -334,7 +321,12 @@ class ChatLoop:
                 await self._emit(
                     session_id,
                     "ToolStarted",
-                    {"tool": tool_name, "arguments": arguments, "step": step},
+                    {
+                        "tool": tool_name,
+                        "arguments": arguments,
+                        "call_id": call["id"],
+                        "step": step,
+                    },
                 )
                 try:
                     exec_kwargs = {
@@ -356,9 +348,7 @@ class ChatLoop:
                     session_id=session_id, user_id=user_id, call=call, result=result
                 )
                 unanswered.remove(call)
-                history.append(
-                    self._to_message(row, session_id=session_id, user_id=user_id)
-                )
+                history.append(self._to_message(row, session_id=session_id, user_id=user_id))
                 await self._emit(
                     session_id,
                     "ToolFinished",
@@ -367,6 +357,8 @@ class ChatLoop:
                         "success": result.success,
                         "output": result.output,
                         "error": result.error,
+                        "diff": result.metadata.get("diff"),
+                        "call_id": call["id"],
                         "step": step,
                     },
                 )
@@ -378,6 +370,52 @@ class ChatLoop:
                     call=call,
                     result=ToolResult(success=False, error="Tool call was interrupted."),
                 )
+
+    def is_busy(self, session_id: str) -> bool:
+        return session_id in self._active
+
+    async def compact(self, *, user_id: str, session_id: str) -> str | None:
+        """
+        Summarize the conversation so later turns send the summary instead.
+
+        Messages stay in storage. Returns the summary, or None if there is too
+        little to summarize.
+        """
+        if session_id in self._active:
+            raise ChatBusy("A reply is already being generated for this chat.")
+        self._active.add(session_id)
+        try:
+            history = self._history_as_messages(session_id, user_id=user_id)
+            if len(history) < 4:
+                return None
+            transcript = "\n\n".join(
+                f"{item['role']}: {(item.get('content') or '')[:2000]}" for item in history
+            )[-_COMPACT_MAX_CHARS:]
+            summary = (
+                await llm_router.complete(
+                    prompt=(
+                        "Summarize this conversation so work can continue from the summary "
+                        "alone. Keep the goal, decisions, files changed, current state and "
+                        "what is still open.\n\n" + transcript
+                    ),
+                    system="You write concise, factual handover notes.",
+                )
+            ).strip()
+            if not summary:
+                raise RuntimeError("The model returned an empty summary.")
+            storage.add_message(
+                session_id=session_id,
+                user_id=user_id,
+                role="user",
+                content=f"Summary of the conversation so far:\n{summary}",
+                metadata={"compaction": True},
+            )
+            return summary
+        finally:
+            self._active.discard(session_id)
+
+    def _usage_summary(self, usage: dict[str, int]) -> dict[str, Any]:
+        return {**usage, "cost_usd": settings.estimate_cost(**usage)}
 
     def _assistant_metadata(
         self,
@@ -482,9 +520,11 @@ class ChatLoop:
 
         max_steps = max_steps or settings.AGENT_MAX_STEPS
         tools = self._tool_schemas()
+        system_prompt = build_system_prompt(session.get("project_root"))
         final_text = ""
         steps = 0
         cancelled = False
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
 
         # Loaded once per turn; new messages are appended as they are stored.
         messages = self._history_as_messages(session_id, user_id=user_id)
@@ -494,6 +534,7 @@ class ChatLoop:
                 self._raise_if_cancelled(session_id)
                 steps = step
                 await self._emit(session_id, "ModelThinking", {"step": step})
+                failed = False
 
                 async def on_delta(delta: StreamDelta, *, _step: int = step) -> None:
                     self._raise_if_cancelled(session_id)
@@ -514,7 +555,7 @@ class ChatLoop:
                     response = await llm_router.chat(
                         _trim_history(messages, settings.MAX_HISTORY_TOKENS),
                         tools=tools,
-                        system=SYSTEM_PROMPT,
+                        system=system_prompt,
                         on_delta=on_delta,
                     )
                 except ChatCancelled:
@@ -522,9 +563,12 @@ class ChatLoop:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("LLM chat failed: %s", exc)
                     response = LLMResponse(content=f"The LLM request failed: {exc}")
+                    failed = True
 
                 self._raise_if_cancelled(session_id)
 
+                usage["prompt_tokens"] += response.prompt_tokens
+                usage["completion_tokens"] += response.completion_tokens
                 storage.record_tokens(
                     user_id=user_id,
                     session_id=session_id,
@@ -563,9 +607,7 @@ class ChatLoop:
                             model_info=model_info,
                         ),
                     )
-                    messages.append(
-                        self._to_message(row, session_id=session_id, user_id=user_id)
-                    )
+                    messages.append(self._to_message(row, session_id=session_id, user_id=user_id))
                     await self._emit(
                         session_id,
                         "ToolCalls",
@@ -593,7 +635,14 @@ class ChatLoop:
                     user_id=user_id,
                     role="assistant",
                     content=final_text,
-                    metadata=self._assistant_metadata(response, model_info=model_info),
+                    metadata=self._assistant_metadata(
+                        response,
+                        extra={
+                            "usage": self._usage_summary(usage),
+                            **({"stopped": "llm_error"} if failed else {}),
+                        },
+                        model_info=model_info,
+                    ),
                 )
                 await self._emit(
                     session_id,
@@ -652,7 +701,12 @@ class ChatLoop:
         await self._emit(
             session_id,
             "ChatCompleted",
-            {"content": final_text, "steps": steps, "cancelled": cancelled},
+            {
+                "content": final_text,
+                "steps": steps,
+                "cancelled": cancelled,
+                "usage": self._usage_summary(usage),
+            },
         )
         storage.audit(
             "chat.completed" if not cancelled else "chat.cancelled",
@@ -663,6 +717,7 @@ class ChatLoop:
             "content": final_text,
             "steps": steps,
             "cancelled": cancelled,
+            "usage": self._usage_summary(usage),
             "stats": storage.session_stats(session_id),
             "messages": storage.list_messages(session_id),
         }

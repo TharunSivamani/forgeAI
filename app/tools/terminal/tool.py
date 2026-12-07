@@ -52,24 +52,24 @@ manifest = ToolManifest(
 # Shell metacharacters that enable command chaining/injection
 # These allow bypassing the allowlist by running arbitrary commands after the first
 _DANGEROUS_SHELL_PATTERNS = [
-    (r';', 'semicolon (;) - command separator'),
-    (r'&&', 'double ampersand (&&) - command chaining'),
-    (r'\|\|', 'double pipe (||) - conditional execution'),
-    (r'\|(?!\|)', 'pipe (|) - command piping'),
-    (r'\$\(', 'command substitution $()'),
-    (r'`', 'backtick command substitution'),
-    (r'\$\{', 'variable expansion ${...}'),
-    (r'>', 'output redirection (>)'),
-    (r'<', 'input redirection (<)'),
-    (r'\n', 'newline - command separator'),
-    (r'\r', 'carriage return'),
+    (r";", "semicolon (;) - command separator"),
+    (r"&&", "double ampersand (&&) - command chaining"),
+    (r"\|\|", "double pipe (||) - conditional execution"),
+    (r"\|(?!\|)", "pipe (|) - command piping"),
+    (r"\$\(", "command substitution $()"),
+    (r"`", "backtick command substitution"),
+    (r"\$\{", "variable expansion ${...}"),
+    (r">", "output redirection (>)"),
+    (r"<", "input redirection (<)"),
+    (r"\n", "newline - command separator"),
+    (r"\r", "carriage return"),
 ]
 
 
 def _validate_command_security(cmd: str) -> None:
     """
     Validate that a command doesn't contain shell injection vectors.
-    
+
     Raises:
         PermissionError: If dangerous shell metacharacters are found.
     """

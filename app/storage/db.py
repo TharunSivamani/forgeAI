@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,7 @@ from app.storage.paths import paths
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class Storage:
@@ -100,10 +100,7 @@ class Storage:
                 );
                 """
             )
-            cols = {
-                row[1]
-                for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
-            }
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
             if "project_root" not in cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN project_root TEXT")
 
@@ -227,7 +224,9 @@ class Storage:
             session["project_root"] = meta["project_root"]
         return session
 
-    def set_project_root(self, session_id: str, user_id: str, project_root: str | None) -> dict[str, Any]:
+    def set_project_root(
+        self, session_id: str, user_id: str, project_root: str | None
+    ) -> dict[str, Any]:
         session = self.get_session(session_id)
         if not session or session["user_id"] != user_id:
             raise KeyError(f"Session '{session_id}' not found for user.")
@@ -455,6 +454,48 @@ class Storage:
             result.append(item)
         return result
 
+    def recent_sessions_with_messages(
+        self, user_id: str, *, project_root: str | None = None, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Newest first, skipping sessions nothing was ever said in."""
+        query = """
+            SELECT * FROM sessions s
+            WHERE user_id = ?
+              AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id)
+        """
+        params: list[Any] = [user_id]
+        if project_root:
+            query += " AND project_root = ?"
+            params.append(project_root)
+        query += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_last_turn(self, session_id: str) -> dict[str, Any] | None:
+        """
+        Remove the last user message and everything after it.
+
+        Returns that message's content and attachment names, or None if there is none.
+        Files the turn wrote are not reverted.
+        """
+        messages = self.list_messages(session_id)
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message["role"] == "user" and not message["metadata"].get("compaction"):
+                break
+        else:
+            return None
+        doomed = [(item["message_id"],) for item in messages[index:]]
+        with self._connect() as conn:
+            conn.executemany("DELETE FROM messages WHERE message_id = ?", doomed)
+        attachments = message["metadata"].get("attachments") or []
+        return {
+            "content": message["content"],
+            "attachments": [a["name"] for a in attachments if not a.get("missing")],
+        }
+
     def update_message_metadata(
         self,
         message_id: str,
@@ -497,7 +538,7 @@ class Storage:
                             "name": file_path.name,
                             "size": stat.st_size,
                             "modified_at": datetime.fromtimestamp(
-                                stat.st_mtime, tz=timezone.utc
+                                stat.st_mtime, tz=UTC
                             ).isoformat(),
                             "url": f"/sessions/{session_id}/files/{kind}/{file_path.name}",
                             "retained": False,
@@ -523,12 +564,9 @@ class Storage:
                             "name": file_path.name,
                             "size": stat.st_size,
                             "modified_at": datetime.fromtimestamp(
-                                stat.st_mtime, tz=timezone.utc
+                                stat.st_mtime, tz=UTC
                             ).isoformat(),
-                            "url": (
-                                f"/retained-artifacts/{session_dir.name}/"
-                                f"{file_path.name}"
-                            ),
+                            "url": (f"/retained-artifacts/{session_dir.name}/{file_path.name}"),
                             "retained": True,
                         }
                     )

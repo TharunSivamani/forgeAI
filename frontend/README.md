@@ -21,5 +21,7 @@ Open http://localhost:3000
 - Main transcript (user/assistant/tool)
 - Uploads into session
 - Right rail session files
-- Token stats per session / user
+- Token stats per session / user, and per reply
+- Live tool calls with diffs; retry and copy
+- Ctrl+K search chats, Esc stop, ↑ recall last message
 - Soft user switch via `X-Forge-User` (`local` by default)

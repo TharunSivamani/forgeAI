@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forgeai"
-version = "0.2.1"
+dynamic = ["version"]
 description = "Portable ChatGPT-style agent operating system"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -25,12 +25,16 @@ dependencies = [
 dev = [
   "pytest>=7.0.0",
   "pytest-asyncio>=0.21.0",
-  "ruff>=0.1.0",
+  "pre-commit>=3.0",
+  "ruff==0.16.1",  # pinned so CI formatting matches local
 ]
 
 [project.scripts]
 forge = "app.cli.main:main"
 forgeai = "app.cli.main:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "app.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -62,4 +66,10 @@ ignore = [
   "E501",  # line too long (handled by formatter)
   "B008",  # function call in default argument (FastAPI Depends pattern)
   "B905",  # zip without strict (Python 3.10+)
+  "SIM105",  # try/except/pass reads fine
+  "SIM108",  # if/else is often clearer than a ternary
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# Fixtures and fakes take arguments they do not read; nested `with` reads better in patches.
+"tests/*" = ["ARG", "SIM117"]

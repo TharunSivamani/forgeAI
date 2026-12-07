@@ -88,6 +88,8 @@ class OpenAIProvider(BaseLLM):
             self._client = AsyncOpenAI(
                 api_key=self.api_key or "MISSING_OPENAI_API_KEY",
                 base_url=self.base_url,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+                max_retries=0,  # retried in app.llm.retry
             )
         return self._client
 
@@ -183,9 +185,7 @@ class OpenAIProvider(BaseLLM):
                 parsed = json.loads(raw_args)
             except json.JSONDecodeError:
                 parsed = {"raw": raw_args}
-            tool_calls.append(
-                {"id": entry["id"], "name": entry["name"], "arguments": parsed}
-            )
+            tool_calls.append({"id": entry["id"], "name": entry["name"], "arguments": parsed})
 
         return LLMResponse(
             content="".join(content_parts) or None,

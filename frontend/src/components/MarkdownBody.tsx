@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { ReactNode, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -57,6 +57,34 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
   );
 }
 
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState(false);
+
+  async function onCopy() {
+    try {
+      await navigator.clipboard.writeText(ref.current?.innerText || "");
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore clipboard failures
+    }
+  }
+
+  return (
+    <div className="group relative">
+      <button
+        type="button"
+        onClick={() => void onCopy()}
+        className="absolute right-2 top-2 rounded border border-white/10 bg-black/60 px-2 py-0.5 text-[10px] text-slate-300 opacity-0 transition group-hover:opacity-100 focus:opacity-100"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <pre ref={ref}>{children}</pre>
+    </div>
+  );
+}
+
 export function MarkdownBody({
   content,
   showCopy = true,
@@ -82,7 +110,9 @@ export function MarkdownBody({
         </pre>
       ) : (
         <div className="forge-md">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ pre: CodeBlock }}>
+            {content}
+          </ReactMarkdown>
         </div>
       )}
     </div>

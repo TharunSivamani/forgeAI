@@ -12,6 +12,7 @@ from app.cli.banner import ensure_utf8_stdio, print_welcome_panel, thin_rule
 from app.cli.render import TurnPrinter
 from app.cli.select import Choice, select_option
 from app.core.config import settings
+from app.core.logger import console_handler
 from app.llm.profiles import (
     fetch_models,
     profile_store,
@@ -34,6 +35,12 @@ SLASH_COMMANDS: list[tuple[str, str]] = [
     ("/model", "Switch model (picker + filter)"),
     ("/project", "Show or set project root"),
     ("/clear", "Fresh chat session (keep profile)"),
+    ("/new", "Alias for /clear"),
+    ("/sessions", "List recent chats"),
+    ("/resume", "Continue an earlier chat (picker or id)"),
+    ("/retry", "Redo the last turn (file changes are kept)"),
+    ("/compact", "Summarize history to free up context"),
+    ("/cost", "Tokens and estimated cost for this chat"),
     ("/home", "Show ~/.forgeai config path"),
     ("/exit", "Quit the CLI"),
     ("/quit", "Alias for /exit"),
@@ -58,7 +65,8 @@ class ReplState:
 
 
 def quiet_logging() -> None:
-    logging.getLogger("forge-ai").setLevel(logging.WARNING)
+    # The log file keeps everything; only the terminal is quietened.
+    console_handler.setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("openai").setLevel(logging.WARNING)
@@ -211,10 +219,7 @@ async def cmd_profile_use(state: ReplState, name: str) -> None:
     set_profile_override(name)
     state.profile = name
     resolved = resolve_llm_config(name)
-    print(
-        f"{accent('ok')} profile {bold(name)}  "
-        f"{dim(f'{resolved.provider}/{resolved.model}')}"
-    )
+    print(f"{accent('ok')} profile {bold(name)}  {dim(f'{resolved.provider}/{resolved.model}')}")
 
 
 async def cmd_profile_pick(state: ReplState) -> None:
@@ -311,6 +316,115 @@ def cmd_clear(state: ReplState, *, quiet: bool = False) -> None:
         print()
 
 
+def _recent(state: ReplState) -> list[dict]:
+    return storage.recent_sessions_with_messages(state.user_id)
+
+
+def cmd_sessions_list(state: ReplState) -> None:
+    items = _recent(state)
+    if not items:
+        print(dim("  no earlier chats"))
+        return
+    print()
+    for item in items:
+        mark = accent("*") if item["session_id"] == state.session_id else " "
+        print(f"  {mark} {dim(item['session_id'][:8])}  {item['title']}")
+    print()
+
+
+def switch_to_session(state: ReplState, session: dict) -> None:
+    state.session_id = session["session_id"]
+    root = session.get("project_root")
+    if root and Path(root).is_dir():
+        state.project_root = root
+    state.session_started_at = time.monotonic()
+    state.last_turn_tokens = 0
+    state.last_turn_seconds = 0.0
+    state.turns = 0
+    refresh_token_stats(state)
+
+
+def print_recap(session_id: str, limit: int = 4) -> None:
+    """Show the end of a conversation so there is context after resuming."""
+    shown = [
+        m
+        for m in storage.list_messages(session_id)
+        if m["role"] in {"user", "assistant"} and m["content"].strip()
+    ][-limit:]
+    for message in shown:
+        who = accent(">") if message["role"] == "user" else dim("<")
+        text = " ".join(message["content"].split())
+        print(f"  {who} {dim(text[:100] + ('…' if len(text) > 100 else ''))}")
+
+
+async def cmd_resume(state: ReplState, arg: str) -> None:
+    items = _recent(state)
+    if arg:
+        matches = [i for i in items if i["session_id"].startswith(arg)]
+        if len(matches) != 1:
+            print(dim(f"  {len(matches)} chats match '{arg}' — see /sessions"))
+            return
+        picked = matches[0]["session_id"]
+    else:
+        choices = [
+            Choice(value=i["session_id"], label=i["title"], description=i["session_id"][:8])
+            for i in items
+        ]
+        picked = await select_option("Resume chat", choices, current=state.session_id)
+        if picked is None:
+            print(dim("cancelled"))
+            return
+    session = storage.get_session(picked)
+    if not session:
+        return
+    switch_to_session(state, session)
+    print()
+    print(f"  {accent('ok')} resumed {bold(session['title'])}")
+    print_recap(picked)
+    print()
+
+
+async def cmd_retry(state: ReplState) -> None:
+    last = storage.delete_last_turn(state.session_id)
+    if last is None:
+        print(dim("  nothing to retry"))
+        return
+    try:
+        await _stream_turn(state, last["content"], attachments=last["attachments"])
+    except Exception as exc:  # noqa: BLE001
+        print(f"\n  {_c('error', '31')} {exc}")
+    refresh_token_stats(state)
+    print()
+
+
+async def cmd_compact(state: ReplState) -> None:
+    from app.agents.chat_loop import chat_loop
+
+    print(dim("  summarizing…"))
+    try:
+        summary = await chat_loop.compact(user_id=state.user_id, session_id=state.session_id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  {_c('error', '31')} {exc}")
+        return
+    if summary is None:
+        print(dim("  not enough history to compact"))
+        return
+    print(f"  {accent('ok')} history compacted  {dim(f'({len(summary)} chars)')}")
+
+
+def cmd_cost(state: ReplState) -> None:
+    stats = storage.session_stats(state.session_id)
+    cost = settings.estimate_cost(stats["prompt_tokens"], stats["completion_tokens"])
+    print()
+    print(f"  {dim('input ')}  {stats['prompt_tokens']:,} tokens")
+    print(f"  {dim('output')}  {stats['completion_tokens']:,} tokens")
+    if cost is None:
+        print(f"  {dim('cost    set LLM_PRICE_INPUT_PER_MTOK / OUTPUT to estimate')}")
+    else:
+        print(f"  {dim('cost  ')}  ${cost:.4f}")
+    print()
+
+
 async def handle_slash(state: ReplState, line: str) -> bool:
     """Handle a slash command. Returns True if the REPL should exit."""
     parts = line.strip().split(maxsplit=1)
@@ -355,8 +469,23 @@ async def handle_slash(state: ReplState, line: str) -> bool:
         else:
             cmd_project_show(state)
         return False
-    if cmd == "/clear":
+    if cmd in {"/clear", "/new"}:
         cmd_clear(state)
+        return False
+    if cmd == "/sessions":
+        cmd_sessions_list(state)
+        return False
+    if cmd == "/resume":
+        await cmd_resume(state, arg)
+        return False
+    if cmd == "/retry":
+        await cmd_retry(state)
+        return False
+    if cmd == "/compact":
+        await cmd_compact(state)
+        return False
+    if cmd == "/cost":
+        cmd_cost(state)
         return False
 
     print(f"Unknown command: {cmd}  {dim('(try /help)')}")
@@ -439,7 +568,7 @@ def _poll_cancel_key() -> str | None:
     return None
 
 
-async def _stream_turn(state: ReplState, text: str) -> dict:
+async def _stream_turn(state: ReplState, text: str, attachments: list[str] | None = None) -> dict:
     """Run one agent turn while live-rendering the streamed transcript.
 
     Subscribes to the engine event bus and renders content/thinking/tool
@@ -461,6 +590,7 @@ async def _stream_turn(state: ReplState, text: str) -> dict:
             user_id=state.user_id,
             session_id=state.session_id,
             content=text,
+            attachments=attachments,
         )
     )
 
@@ -489,7 +619,7 @@ async def _stream_turn(state: ReplState, text: str) -> dict:
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=0.1)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if run_task.done() and queue.empty():
                     break
                 spinning = True
@@ -632,7 +762,11 @@ async def run_repl(state: ReplState) -> None:
         if text.startswith("/"):
             if await handle_slash(state, text):
                 elapsed = format_duration(time.monotonic() - state.started_at)
-                print(dim(f"  until next forge | lived {elapsed} | {format_tokens(state.session_tokens)} tok"))
+                print(
+                    dim(
+                        f"  until next forge | lived {elapsed} | {format_tokens(state.session_tokens)} tok"
+                    )
+                )
                 break
             continue
 

@@ -36,7 +36,7 @@ class BaseLLM(ABC):
         self,
         messages: list[dict[str, Any]],
         *,
-        tools: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,  # noqa: ARG002
         system: str | None = None,
         on_delta: DeltaCallback | None = None,
     ) -> LLMResponse:

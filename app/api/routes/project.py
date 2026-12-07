@@ -7,27 +7,13 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import get_owned_session, resolve_user_id
 from app.storage.db import storage
+from app.tools.files_common import SKIP_DIRS
 
 router = APIRouter()
 
 
 class ProjectRootRequest(BaseModel):
     path: str = Field(..., min_length=1)
-
-
-_SKIP_TREE_NAMES = {
-    ".git",
-    "node_modules",
-    "__pycache__",
-    ".venv",
-    "venv",
-    ".next",
-    "dist",
-    "build",
-    ".tox",
-    ".mypy_cache",
-    ".pytest_cache",
-}
 
 
 def _project_root_for_session(session: dict) -> Path:
@@ -69,7 +55,7 @@ def _list_project_tree(root: Path, relative: str = ".", depth: int = 2) -> list[
         except PermissionError:
             return
         for child in children:
-            if child.name in _SKIP_TREE_NAMES or child.name.startswith("."):
+            if child.name in SKIP_DIRS or child.name.startswith("."):
                 continue
             rel = str(child.relative_to(root)).replace("\\", "/")
             if child.is_dir():

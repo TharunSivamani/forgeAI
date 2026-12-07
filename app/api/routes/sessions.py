@@ -94,6 +94,19 @@ def get_messages(session_id: str):
     return {"messages": storage.list_messages(session_id)}
 
 
+@router.delete(
+    "/sessions/{session_id}/messages/last-turn", dependencies=[Depends(get_owned_session)]
+)
+async def delete_last_turn(session_id: str):
+    """Drop the last exchange so it can be sent again. File changes are kept."""
+    if chat_loop.is_busy(session_id):
+        raise HTTPException(status_code=409, detail="A reply is still being generated.")
+    removed = storage.delete_last_turn(session_id)
+    if removed is None:
+        raise HTTPException(status_code=404, detail="Nothing to retry")
+    return removed
+
+
 @router.post("/sessions/{session_id}/chat")
 async def session_chat(
     session_id: str,

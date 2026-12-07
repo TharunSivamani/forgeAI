@@ -2,8 +2,6 @@
 
 Portable **ChatGPT-style agent workspace** with a Hermes-inspired tool runtime.
 
-**Version:** 0.2.1
-
 Autonomy is not a separate product endpoint: every chat turn asks the LLM what to do next. If it wants tools, it runs them; if it is done, it answers.
 
 ## Security Features
@@ -31,6 +29,7 @@ cd frontend && npm install && npm run dev
 
 # CLI — LLM profiles live under FORGE_HOME (not one-shot env exports)
 forge setup
+forge doctor        # check LLM, sandbox, browser
 forge profile list
 forge profile use ollama-local
 
@@ -39,7 +38,8 @@ cd /path/to/your/app
 forge tools
 forge chat "list the files in this project"
 forge chat --profile ollama-local --project C:\path\to\app "summarize README"
-forge            # interactive REPL
+forge            # interactive REPL (/help lists commands)
+forge chat -c    # continue the last chat for this folder
 ```
 
 - UI: http://localhost:3000 — **LLM profiles** page (same store as `forge setup`); open a folder so tools edit that tree
@@ -60,7 +60,8 @@ forge            # interactive REPL
 - `terminal` — shell in project root (local/docker sandbox backend, with injection protection)
 - `read_file` / `write_file` / `patch` — LLM supplies edits (prefer over shell heredocs)
 - `calculator` — safe math evaluation via AST whitelisting
-- plus python, search, browser, filesystem
+- `glob` / `grep` — find files and search code inside the project
+- plus python, search (web), browser, filesystem
 
 ### Portable state
 
@@ -118,4 +119,5 @@ Tests cover security features (calculator AST, terminal injection, context isola
 - [DATA.md](docs/DATA.md) — portable home layout, secrets storage
 - [SANDBOXES.md](docs/SANDBOXES.md) — terminal backends, Docker requirements
 - [AUTONOMOUS.md](docs/AUTONOMOUS.md) — how the chat loop works
-- Folder READMEs under `app/` and `frontend/`
+- [CONTRIBUTING.md](CONTRIBUTING.md) — setup, layout, adding a tool
+- [.env.example](.env.example) — every setting

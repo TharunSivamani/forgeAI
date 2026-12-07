@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Message, api } from "@/lib/api";
 import { CopyButton, MarkdownBody } from "@/components/MarkdownBody";
+import { ToolCard, summarizeArgs } from "@/components/ToolCard";
+import { formatTokens } from "@/lib/format";
 
 function pretty(content: string) {
   try {
@@ -33,48 +35,38 @@ function parseToolPayload(content: string): {
   return null;
 }
 
-function summarizeTool(message: Message): {
-  name: string;
-  success: boolean;
-  summary: string;
-  detail: string;
-} {
-  const metaTool =
-    typeof message.metadata?.tool === "string" ? message.metadata.tool : "tool";
+function describeTool(message: Message, args: Record<string, unknown>) {
   const payload = parseToolPayload(message.content);
+  const name = typeof message.metadata?.tool === "string" ? message.metadata.tool : "tool";
   const success =
     typeof message.metadata?.success === "boolean"
       ? message.metadata.success
       : Boolean(payload?.success);
-  const error =
-    (typeof payload?.error === "string" && payload.error) ||
-    (typeof message.metadata?.error === "string" ? message.metadata.error : "");
-  const output =
-    payload?.output !== undefined && payload?.output !== null
-      ? String(payload.output)
-      : "";
-  const path =
-    payload?.metadata && typeof payload.metadata.path === "string"
-      ? payload.metadata.path
-      : null;
-  const command =
-    payload?.metadata && typeof payload.metadata.command === "string"
-      ? payload.metadata.command
-      : null;
+  const output = payload?.output != null ? String(payload.output) : "";
+  const diff = typeof payload?.metadata?.diff === "string" ? payload.metadata.diff : null;
+  const summary =
+    (!success && payload?.error?.slice(0, 120)) ||
+    summarizeArgs(args) ||
+    output.slice(0, 80) ||
+    (success ? "ok" : "failed");
+  return { name, success, summary, diff, detail: pretty(message.content) };
+}
 
-  let summary = success ? "ok" : "failed";
-  if (success && path) summary = path;
-  else if (success && output) summary = output.slice(0, 80);
-  else if (!success && error) summary = error.slice(0, 120);
-  else if (!success && command) summary = `failed: ${command}`;
-  else if (!success) summary = "failed";
-
-  return {
-    name: metaTool,
-    success,
-    summary,
-    detail: pretty(message.content),
-  };
+/** Arguments of every tool call, keyed by call id. */
+function toolArguments(messages: Message[]): Map<string, Record<string, unknown>> {
+  const found = new Map<string, Record<string, unknown>>();
+  for (const message of messages) {
+    const calls = message.metadata?.tool_calls;
+    if (!Array.isArray(calls)) continue;
+    for (const call of calls as Array<{ id: string; function?: { arguments?: string } }>) {
+      try {
+        found.set(call.id, JSON.parse(call.function?.arguments || "{}"));
+      } catch {
+        // show the card without arguments
+      }
+    }
+  }
+  return found;
 }
 
 function ThinkingBlock({
@@ -166,40 +158,6 @@ function AttachmentThumbs({
   );
 }
 
-function ToolChip({ message }: { message: Message }) {
-  const [open, setOpen] = useState(false);
-  const info = summarizeTool(message);
-  return (
-    <div
-      className={`rounded-xl border px-3 py-2 ${info.success
-        ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-100"
-        : "border-red-400/30 bg-red-500/10 text-red-100"
-        }`}
-    >
-      <button
-        type="button"
-        className="flex w-full items-start justify-between gap-3 text-left"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <div className="min-w-0">
-          <p className="font-mono text-[12px] font-medium">
-            {info.success ? "✓" : "✕"} {info.name}
-          </p>
-          <p className="mt-0.5 truncate font-mono text-[11px] opacity-80">{info.summary}</p>
-        </div>
-        <span className="shrink-0 text-[10px] uppercase tracking-wider opacity-50">
-          {open ? "Hide" : "Details"}
-        </span>
-      </button>
-      {open && (
-        <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap border-t border-white/10 pt-2 font-mono text-[11px] leading-relaxed opacity-90">
-          {info.detail}
-        </pre>
-      )}
-    </div>
-  );
-}
-
 type TranscriptItem =
   | { kind: "user" | "assistant"; message: Message }
   | { kind: "tools"; id: string; messages: Message[]; thinking?: string | null };
@@ -265,20 +223,36 @@ function buildTranscript(messages: Message[]): TranscriptItem[] {
   return items;
 }
 
+function formatUsage(usage: unknown): string {
+  if (!usage || typeof usage !== "object") return "";
+  const data = usage as { prompt_tokens?: number; completion_tokens?: number; cost_usd?: number };
+  const total = (data.prompt_tokens || 0) + (data.completion_tokens || 0);
+  if (!total) return "";
+  const cost = typeof data.cost_usd === "number" ? ` · $${data.cost_usd.toFixed(4)}` : "";
+  return `${formatTokens(total)} tok${cost}`;
+}
+
 export function ChatTranscript({
   messages,
   sessionId,
+  onRetry,
 }: {
   messages: Message[];
   sessionId: string | null;
+  onRetry?: () => void;
 }) {
   const items = useMemo(() => buildTranscript(messages), [messages]);
+  const args = useMemo(() => toolArguments(messages), [messages]);
 
   return (
     <>
-      {items.map((item) => {
+      {items.map((item, index) => {
         if (item.kind === "tools") {
-          const failed = item.messages.some((message) => !summarizeTool(message).success);
+          const cards = item.messages.map((message) => ({
+            id: message.message_id,
+            ...describeTool(message, args.get(String(message.metadata?.tool_call_id)) || {}),
+          }));
+          const failed = cards.some((card) => !card.success);
           return (
             <div
               key={item.id}
@@ -288,15 +262,31 @@ export function ChatTranscript({
                 }`}
             >
               <p className="text-[11px] uppercase tracking-wide text-slate-400">
-                {item.messages.length === 1 ? "Tool" : `${item.messages.length} tools`}
+                {cards.length === 1 ? "Tool" : `${cards.length} tools`}
               </p>
               {item.thinking ? <ThinkingBlock thinking={item.thinking} /> : null}
               <div className="space-y-2">
-                {item.messages.map((message) => (
-                  <ToolChip key={message.message_id} message={message} />
+                {cards.map((card) => (
+                  <ToolCard
+                    key={card.id}
+                    name={card.name}
+                    status={card.success ? "ok" : "failed"}
+                    summary={card.summary}
+                    detail={card.detail}
+                    diff={card.diff}
+                  />
                 ))}
               </div>
             </div>
+          );
+        }
+
+        if (item.message.metadata?.compaction) {
+          return (
+            <details key={item.message.message_id} className="max-w-3xl text-xs text-slate-500">
+              <summary className="cursor-pointer">Earlier history was summarized</summary>
+              <MarkdownBody content={item.message.content} showCopy={false} />
+            </details>
           );
         }
 
@@ -316,7 +306,9 @@ export function ChatTranscript({
             key={message.message_id}
             className={`max-w-3xl rounded-2xl px-4 py-3 text-sm ${item.kind === "user"
                 ? "ml-auto bg-orange-500/20 text-orange-50"
-                : "bg-white/5 text-slate-100"
+                : message.metadata?.stopped === "llm_error"
+                  ? "border border-red-400/30 bg-red-500/10 text-red-100"
+                  : "bg-white/5 text-slate-100"
               }`}
           >
             <div className="mb-1 flex items-center justify-between gap-3">
@@ -341,9 +333,24 @@ export function ChatTranscript({
                     </span>
                   )}
               </div>
-              {item.kind === "assistant" && text && text !== "(attachment)" && (
-                <CopyButton text={text} />
-              )}
+              <div className="flex shrink-0 items-center gap-2">
+                {item.kind === "assistant" && (
+                  <span className="text-[10px] text-slate-500">
+                    {formatUsage(message.metadata?.usage)}
+                  </span>
+                )}
+                {onRetry && item.kind === "assistant" && index === items.length - 1 && (
+                  <button
+                    type="button"
+                    className="rounded-md border border-white/10 bg-black/20 px-2 py-1 text-[11px] text-slate-300 hover:border-white/25 hover:text-slate-100"
+                    onClick={onRetry}
+                    title="Redo the last turn (file changes are kept)"
+                  >
+                    Retry
+                  </button>
+                )}
+                {text && text !== "(attachment)" && <CopyButton text={text} />}
+              </div>
             </div>
             {item.kind === "user" && (
               <AttachmentThumbs sessionId={sessionId} attachments={attachments} />

@@ -10,13 +10,15 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app import __version__
+
 
 class Settings(BaseSettings):
     # Ignore unknown keys so an older .env does not stop the app from starting.
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     APP_NAME: str = "ForgeAI"
-    APP_VERSION: str = "0.2.1"
+    APP_VERSION: str = __version__
 
     HOST: str = "0.0.0.0"
     PORT: int = 8000
@@ -28,11 +30,13 @@ class Settings(BaseSettings):
     DEFAULT_USER_NAME: str = "Local User"
     DEFAULT_ROLE: str = "owner"
 
+    LOG_LEVEL: str = "INFO"
+
     # API Keys - typed as SecretStr to prevent accidental logging
     OPENAI_API_KEY: SecretStr | None = None
     ANTHROPIC_API_KEY: SecretStr | None = None
     API_KEY: SecretStr | None = None  # Server API key for auth
-    
+
     MODEL_NAME: str = "qwen3-vl:2b-thinking"
 
     TERMINAL_TIMEOUT_SECONDS: int = 30
@@ -48,6 +52,13 @@ class Settings(BaseSettings):
 
     LLM_PROVIDER: str = "ollama"
     LLM_FALLBACK_PROVIDERS: str = ""
+    LLM_TIMEOUT_SECONDS: float = 300.0
+    LLM_MAX_RETRIES: int = 2
+    # Output cap per reply (Anthropic requires one).
+    LLM_MAX_TOKENS: int = 8192
+    # USD per million tokens. Cost is only shown when both are set.
+    LLM_PRICE_INPUT_PER_MTOK: float | None = None
+    LLM_PRICE_OUTPUT_PER_MTOK: float | None = None
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_THINK: bool = True
     VLLM_BASE_URL: str = "http://localhost:8001/v1"
@@ -75,14 +86,23 @@ class Settings(BaseSettings):
     def get_openai_api_key(self) -> str | None:
         """Get OpenAI API key value, or None if not set."""
         return self.OPENAI_API_KEY.get_secret_value() if self.OPENAI_API_KEY else None
-    
+
     def get_anthropic_api_key(self) -> str | None:
         """Get Anthropic API key value, or None if not set."""
         return self.ANTHROPIC_API_KEY.get_secret_value() if self.ANTHROPIC_API_KEY else None
-    
+
     def get_api_key(self) -> str | None:
         """Get server API key value, or None if not set."""
         return self.API_KEY.get_secret_value() if self.API_KEY else None
+
+    def estimate_cost(self, prompt_tokens: int, completion_tokens: int) -> float | None:
+        """Estimated USD cost, or None when prices are not configured."""
+        if self.LLM_PRICE_INPUT_PER_MTOK is None or self.LLM_PRICE_OUTPUT_PER_MTOK is None:
+            return None
+        return (
+            prompt_tokens * self.LLM_PRICE_INPUT_PER_MTOK
+            + completion_tokens * self.LLM_PRICE_OUTPUT_PER_MTOK
+        ) / 1_000_000
 
     @property
     def forge_home(self) -> Path:
@@ -111,27 +131,17 @@ class Settings(BaseSettings):
 
     @property
     def terminal_allowlist(self) -> set[str]:
-        return {
-            item.strip().lower()
-            for item in self.TERMINAL_ALLOWLIST.split(",")
-            if item.strip()
-        }
+        return {item.strip().lower() for item in self.TERMINAL_ALLOWLIST.split(",") if item.strip()}
 
     @property
     def llm_fallback_providers(self) -> list[str]:
         return [
-            item.strip().lower()
-            for item in self.LLM_FALLBACK_PROVIDERS.split(",")
-            if item.strip()
+            item.strip().lower() for item in self.LLM_FALLBACK_PROVIDERS.split(",") if item.strip()
         ]
 
     @property
     def cors_origins(self) -> list[str]:
-        return [
-            item.strip()
-            for item in self.CORS_ORIGINS.split(",")
-            if item.strip()
-        ]
+        return [item.strip() for item in self.CORS_ORIGINS.split(",") if item.strip()]
 
 
 settings = Settings()

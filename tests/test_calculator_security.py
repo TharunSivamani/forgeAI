@@ -6,6 +6,7 @@ and does NOT allow arbitrary code execution via eval().
 """
 
 import pytest
+
 from app.tools.calculator.tool import CalculatorTool, RestrictedMathEvaluator
 
 
@@ -36,6 +37,7 @@ class TestRestrictedMathEvaluator:
     def test_math_constants(self):
         """Test math constants are available."""
         import math
+
         assert self.evaluator.evaluate("pi") == math.pi
         assert self.evaluator.evaluate("e") == math.e
 
@@ -123,7 +125,7 @@ class TestCalculatorTool:
     async def test_malicious_input_blocked(self):
         """SECURITY: Malicious inputs should fail safely."""
         tool = CalculatorTool()
-        
+
         # This would execute arbitrary code with eval()
         result = await tool.execute("__import__('os').system('id')")
         assert result.success is False

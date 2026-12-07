@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.middleware import RequestIdMiddleware
 from app.api.routes import files, llm, project, sessions, system, users
 from app.core.config import settings
 from app.observability.metrics import metrics
@@ -37,6 +38,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.add_middleware(RequestIdMiddleware)
 
 for module in (system, llm, users, sessions, project, files):
     app.include_router(module.router)

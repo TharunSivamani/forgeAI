@@ -26,6 +26,7 @@ from app.core.logger import logger
 
 class SandboxUnavailableError(Exception):
     """Raised when the requested sandbox backend is not available."""
+
     pass
 
 
@@ -101,7 +102,7 @@ class SandboxManager:
     - auto: docker when its daemon is reachable, else local (with warning)
     - local: subprocess with timeout (host env, project/workdir cwd)
     - docker: containerized run - FAILS if Docker unavailable (no silent downgrade)
-    
+
     SECURITY NOTE:
     - 'auto' mode will warn but continue if Docker is unavailable
     - 'docker' mode will FAIL if Docker is unavailable (no silent downgrade)
@@ -116,21 +117,21 @@ class SandboxManager:
     def resolve_backend(self, strict: bool = False) -> str:
         """
         Resolve the effective backend to use.
-        
+
         Args:
             strict: If True, raise SandboxUnavailableError instead of downgrading.
                    This is set automatically when SANDBOX_BACKEND='docker'.
-        
+
         Returns:
             The backend name ('docker' or 'local')
-            
+
         Raises:
             SandboxUnavailableError: If strict=True and Docker is unavailable.
         """
         configured = (settings.SANDBOX_BACKEND or "auto").lower().strip()
-        
+
         if configured == "docker":
-            if not self.docker_available():
+            if not self.docker_available():  # noqa: SIM102
                 if strict or configured == "docker":
                     raise SandboxUnavailableError(
                         "SANDBOX_BACKEND is set to 'docker' but Docker is not available. "
@@ -138,7 +139,7 @@ class SandboxManager:
                         "or set SANDBOX_BACKEND='local' if sandboxing is not required."
                     )
             return "docker"
-        
+
         if configured == "auto":
             if self.docker_available():
                 return "docker"
@@ -152,7 +153,7 @@ class SandboxManager:
                 )
                 self._downgrade_warned = True
             return "local"
-        
+
         return "local"
 
     def docker_available(self) -> bool:
@@ -176,7 +177,7 @@ class SandboxManager:
                 available = False
         self._docker_check = (now, available)
         return available
-    
+
     def get_backend_status(self) -> dict[str, Any]:
         """
         Get detailed status about sandbox backend configuration.
@@ -184,14 +185,14 @@ class SandboxManager:
         """
         configured = (settings.SANDBOX_BACKEND or "auto").lower().strip()
         docker_ok = self.docker_available()
-        
+
         try:
             effective = self.resolve_backend(strict=False)
             error = None
         except SandboxUnavailableError as e:
             effective = None
             error = str(e)
-        
+
         return {
             "configured": configured,
             "effective": effective,
@@ -214,7 +215,7 @@ class SandboxManager:
     ) -> SandboxResult:
         """
         Execute a command in the configured sandbox backend.
-        
+
         Args:
             command: Command to execute (string or argv list)
             workdir: Working directory for execution
@@ -224,10 +225,10 @@ class SandboxManager:
             mounts: Additional volume mounts (Docker only)
             strict: If True, fail if Docker unavailable when SANDBOX_BACKEND='docker'.
                    Default: True when SANDBOX_BACKEND='docker', False otherwise.
-        
+
         Returns:
             SandboxResult with execution output
-            
+
         Raises:
             SandboxUnavailableError: If strict=True and requested backend unavailable.
         """
@@ -236,12 +237,12 @@ class SandboxManager:
         network = settings.SANDBOX_NETWORK if network is None else network
         workdir = Path(workdir or tempfile.mkdtemp(prefix="forge-sandbox-"))
         workdir.mkdir(parents=True, exist_ok=True)
-        
+
         # Determine strictness: default to strict when explicitly configured for docker
         configured = (settings.SANDBOX_BACKEND or "auto").lower().strip()
         if strict is None:
-            strict = (configured == "docker")
-        
+            strict = configured == "docker"
+
         # This will raise SandboxUnavailableError if strict and Docker unavailable
         forced = backend is not None
         if backend is None:
@@ -277,7 +278,7 @@ class SandboxManager:
                     env=env or {},
                     timeout=timeout,
                 )
-            
+
             # Mark if execution was downgraded from requested backend
             if downgraded:
                 result.downgraded = True
@@ -286,7 +287,7 @@ class SandboxManager:
                     "Execution ran in LOCAL mode (no sandbox isolation) "
                     f"because Docker was unavailable. Original config: {configured}"
                 )
-            
+
             return result
         finally:
             self._active.pop(sandbox_id, None)
