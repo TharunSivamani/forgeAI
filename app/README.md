@@ -7,7 +7,7 @@ Root application package for ForgeAI.
 | File | Purpose |
 |------|---------|
 | `__init__.py` | Marks `app` as a Python package |
-| `main.py` | FastAPI entrypoint: routes, startup hooks, agent/runtime wiring |
+| `main.py` | FastAPI app setup; routers live in `api/routes/` |
 
 ## Example
 

@@ -8,15 +8,12 @@ properly isolates concurrent async requests.
 import asyncio
 import pytest
 from app.tools.context import (
-    SessionContext,
-    SessionContextManager,
     session_context_scope,
     set_session,
     clear_session,
     current_user_id,
     current_session_id,
     current_project_root,
-    get_session_context,
 )
 
 

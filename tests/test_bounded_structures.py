@@ -8,8 +8,8 @@ properly cap their memory/disk usage to prevent unbounded growth.
 import pytest
 import tempfile
 from pathlib import Path
-from app.runtime.events import EventBus, DEFAULT_MAX_HISTORY_SIZE
-from app.observability.metrics import MetricsRegistry, DEFAULT_MAX_TIMING_SAMPLES
+from app.runtime.events import EventBus
+from app.observability.metrics import MetricsRegistry
 from app.runtime.recorder import ExecutionRecorder
 
 

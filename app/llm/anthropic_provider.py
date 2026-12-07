@@ -13,7 +13,6 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
-from app.core.logger import logger
 from app.llm.base import BaseLLM, DeltaCallback, LLMResponse, StreamDelta
 
 

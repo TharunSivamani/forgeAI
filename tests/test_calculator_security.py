@@ -100,7 +100,7 @@ class TestRestrictedMathEvaluator:
 
     def test_blocks_lambda(self):
         """SECURITY: Block lambda expressions."""
-        with pytest.raises(ValueError, match="not allowed"):
+        with pytest.raises(ValueError, match="Only simple function calls"):
             self.evaluator.evaluate("(lambda: 1)()")
 
     def test_blocks_comprehensions(self):
@@ -127,7 +127,7 @@ class TestCalculatorTool:
         # This would execute arbitrary code with eval()
         result = await tool.execute("__import__('os').system('id')")
         assert result.success is False
-        assert "not allowed" in result.error.lower()
+        assert "are allowed" in result.error.lower() or "not allowed" in result.error.lower()
 
     async def test_empty_expression(self):
         """Test empty expression handling."""

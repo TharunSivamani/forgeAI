@@ -10,7 +10,7 @@ ForgeAI follows the Hermes pattern:
 
 | Backend | Behavior |
 |---------|----------|
-| `auto` (default) | Use Docker when the `docker` CLI is available, else local (logs warning) |
+| `auto` (default) | Use Docker when its daemon is reachable, else local (logs warning) |
 | `local` | Commands run on host inside the project/workspace root (inherits env, **no isolation**) |
 | `docker` | Ephemeral `docker run --rm` with project/workspace mounted at `/workspace`. **FAILS if Docker unavailable** |
 
@@ -29,6 +29,15 @@ When using `docker` or `auto` backend, the Docker CLI must be available in the P
 
 **Note:** The default `docker-compose.yml` uses `python:3.11-slim` which does NOT include Docker CLI. If you need sandboxed execution in a containerized deployment, use `SANDBOX_BACKEND=local` or build a custom image with Docker-in-Docker support.
 
+### Sandbox image
+
+The default `python:3.11-slim` has no `git`, `node` or `npm`. To use those inside Docker:
+
+```bash
+docker build -f docker/sandbox.Dockerfile -t forge-sandbox docker
+# then set DOCKER_IMAGE=forge-sandbox
+```
+
 ```env
 SANDBOX_BACKEND=auto        # Falls back to local if Docker unavailable
 SANDBOX_BACKEND=docker      # Fails if Docker unavailable (recommended for production)
@@ -43,4 +52,4 @@ Do not use shell `echo`/`cat` for edits when `write_file`/`patch` exist — that
 
 ## Security Notes
 
-The terminal tool validates commands against an allowlist and blocks shell metacharacters (`;`, `&&`, `|`, etc.) to prevent command injection. Even with sandbox isolation, the allowlist provides defense-in-depth.
+The terminal tool checks the executable against an allowlist and blocks shell operators (`;`, `&&`, `|`, etc.). This is not a security boundary: allowlisted interpreters (`python`, `node`, `npx`) can run any code. Use `SANDBOX_BACKEND=docker` for isolation.

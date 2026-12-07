@@ -1,25 +1,13 @@
 # `app/api/`
 
-Reserved for split FastAPI routers as the API surface grows.
+FastAPI routers, mounted by [`app/main.py`](../main.py).
 
-Currently routes live in `app/main.py` for simplicity. Future structure:
-
-```text
-app/api/routes/
-  chat.py
-  tools.py
-  artifacts.py
-  sessions.py
-```
-
-## Example (future)
-
-```python
-from fastapi import APIRouter
-
-router = APIRouter(prefix="/tools")
-
-@router.get("")
-async def list_tools():
-    ...
-```
+| File | Purpose |
+|------|---------|
+| `deps.py` | `resolve_user_id`, `get_owned_session` |
+| `routes/system.py` | Health, tools, sandbox status, metrics, folder picker |
+| `routes/llm.py` | LLM profiles and model listing |
+| `routes/users.py` | Users and per-user stats |
+| `routes/sessions.py` | Sessions, chat, streaming |
+| `routes/project.py` | Project folder, file tree, file preview |
+| `routes/files.py` | Uploads and artifacts |

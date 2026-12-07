@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { UserArtifact, API_URL, api } from "@/lib/api";
+import { UserArtifact, API_URL, withKey, api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 
@@ -10,7 +10,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i;
 
 function artifactHref(item: UserArtifact): string {
   if (item.retained || item.url.startsWith("/retained-artifacts/")) {
-    return `${API_URL}${item.url}`;
+    return withKey(`${API_URL}${item.url}`);
   }
   return api.fileUrl(
     item.session_id,

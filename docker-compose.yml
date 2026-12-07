@@ -2,25 +2,27 @@ services:
   api:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - WORKSPACE_ROOT=/app/workspace
-      - ARTIFACT_ROOT=/app/artifacts
+      - FORGE_HOME=/app/data
+      - FORGEAI_CONFIG=/app/data/config
       - SANDBOX_BACKEND=auto
-      - PLANNER_MODE=keyword
       - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+      # Set these two in your shell or .env to require a key.
+      - API_KEY=${API_KEY:-}
     volumes:
-      - ./workspace:/app/workspace
-      - ./artifacts:/app/artifacts
+      # Chats, uploads and LLM profiles
+      - ./data:/app/data
 
   frontend:
     image: node:22-alpine
     working_dir: /app
     command: sh -c "npm install && npm run dev -- -H 0.0.0.0 -p 3000"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+      - NEXT_PUBLIC_API_KEY=${API_KEY:-}
     volumes:
       - ./frontend:/app
       - /app/node_modules

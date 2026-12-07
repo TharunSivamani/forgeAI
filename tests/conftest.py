@@ -2,6 +2,7 @@
 Pytest configuration and shared fixtures.
 """
 
+import os
 import pytest
 import tempfile
 from pathlib import Path
@@ -23,3 +24,9 @@ def sample_project(temp_workspace):
     (temp_workspace / "src").mkdir()
     (temp_workspace / "src" / "app.py").write_text("# App code\n")
     return temp_workspace
+
+
+# Keep tests out of the real ./data and ~/.forgeai (must run before app imports).
+_TEST_HOME = tempfile.mkdtemp(prefix="forge-test-home-")
+os.environ["FORGE_HOME"] = _TEST_HOME
+os.environ["FORGEAI_CONFIG"] = _TEST_HOME

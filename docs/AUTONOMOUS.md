@@ -20,5 +20,3 @@ CLI:
 ```bash
 forge chat "list files and summarize"
 ```
-
-Legacy autonomous runner may still exist for experiments, but the UI/CLI use the chat loop.

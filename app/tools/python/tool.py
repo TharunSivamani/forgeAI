@@ -1,12 +1,16 @@
 import ast
 import operator
+import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
+from app.core.config import settings
+from app.runtime.sandbox import SandboxResult, sandbox_manager
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
-from app.core.config import settings
+from app.tools.workspace_paths import session_workspace
 
 manifest = ToolManifest(
     name="python",
@@ -154,6 +158,27 @@ class RestrictedPythonEvaluator(ast.NodeVisitor):
         raise ValueError(f"Unsupported expression node: {type(node).__name__}")
 
 
+async def _run_script(code: str) -> SandboxResult:
+    """
+    Run a script with the project as cwd, keeping the script file outside the
+    project and deleting it afterwards.
+    """
+    workdir = session_workspace()
+    backend = sandbox_manager.resolve_backend()
+    with tempfile.TemporaryDirectory(prefix="forge-script-") as scripts:
+        script = Path(scripts) / "script.py"
+        script.write_text(code, encoding="utf-8")
+        in_docker = backend == "docker"
+        return await sandbox_manager.execute(
+            ["python", "/forge-scripts/script.py" if in_docker else str(script)],
+            workdir=workdir,
+            # So the script can still import the project's modules.
+            env={"PYTHONPATH": "/workspace" if in_docker else str(workdir)},
+            mounts={scripts: "/forge-scripts"} if in_docker else None,
+            backend=backend,
+        )
+
+
 class PythonTool(BaseTool):
     manifest = manifest
 
@@ -172,16 +197,7 @@ class PythonTool(BaseTool):
             )
 
             if use_sandbox:
-                from app.runtime.sandbox import sandbox_manager
-                from app.tools.workspace_paths import session_workspace
-
-                workdir = session_workspace()
-                script_path = workdir / "_forge_script.py"
-                script_path.write_text(code, encoding="utf-8")
-                sandbox = await sandbox_manager.execute(
-                    ["python", str(script_path.name)],
-                    workdir=workdir,
-                )
+                sandbox = await _run_script(code)
                 return ToolResult(
                     success=sandbox.success,
                     output=sandbox.stdout.strip() or None,

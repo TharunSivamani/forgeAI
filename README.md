@@ -9,7 +9,8 @@ Autonomy is not a separate product endpoint: every chat turn asks the LLM what t
 ## Security Features
 
 - **Safe expression evaluation**: Calculator uses AST-based whitelisting (no `eval()`)
-- **Shell injection protection**: Terminal blocks metacharacters (`;`, `&&`, `|`, etc.)
+- **Terminal is not a sandbox**: shell operators are blocked, but allowlisted interpreters (`python`, `node`, `npx`, …) can run any code. Without Docker that code runs on your machine
+- **Network exposure**: Compose publishes on `127.0.0.1` only. Set `API_KEY` (and `NEXT_PUBLIC_API_KEY`) before exposing the API; roles and `X-Forge-User` are not authentication
 - **Sandbox strictness**: `SANDBOX_BACKEND=docker` fails loudly if Docker unavailable
 - **Async-safe context**: Session isolation using `contextvars` for concurrent requests
 - **Secret protection**: API keys typed as `SecretStr` to prevent accidental logging
@@ -116,5 +117,5 @@ Tests cover security features (calculator AST, terminal injection, context isola
 
 - [DATA.md](docs/DATA.md) — portable home layout, secrets storage
 - [SANDBOXES.md](docs/SANDBOXES.md) — terminal backends, Docker requirements
-- [AUTONOMOUS.md](docs/AUTONOMOUS.md) — historical note; product path is chat loop
+- [AUTONOMOUS.md](docs/AUTONOMOUS.md) — how the chat loop works
 - Folder READMEs under `app/` and `frontend/`

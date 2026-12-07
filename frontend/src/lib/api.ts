@@ -2,6 +2,17 @@ const API_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
   "http://127.0.0.1:8000";
 
+// Must match the server's API_KEY. It is bundled into the UI, so anyone who can
+// load the UI can read it.
+const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "";
+const authHeaders: Record<string, string> = API_KEY ? { "X-API-Key": API_KEY } : {};
+
+/** For URLs the browser loads itself (EventSource, <img>, <a>), which cannot send headers. */
+function withKey(url: string): string {
+  if (!API_KEY) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(API_KEY)}`;
+}
+
 async function request<T>(
   path: string,
   init?: RequestInit,
@@ -11,6 +22,7 @@ async function request<T>(
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders,
       ...(userId ? { "X-Forge-User": userId } : {}),
       ...(init?.headers || {}),
     },
@@ -239,7 +251,7 @@ export const api = {
     const query = options?.attach ? "?attach=true" : "";
     const response = await fetch(`${API_URL}/sessions/${sessionId}/upload${query}`, {
       method: "POST",
-      headers: userId ? { "X-Forge-User": userId } : {},
+      headers: { ...authHeaders, ...(userId ? { "X-Forge-User": userId } : {}) },
       body,
     });
     if (!response.ok) throw new Error(await response.text());
@@ -250,8 +262,8 @@ export const api = {
     }>;
   },
   fileUrl: (sessionId: string, kind: "upload" | "artifact" | "workspace", filename: string) =>
-    `${API_URL}/sessions/${sessionId}/files/${kind}/${encodeURIComponent(filename)}`,
-  streamUrl: (sessionId: string) => `${API_URL}/sessions/${sessionId}/stream`,
+    withKey(`${API_URL}/sessions/${sessionId}/files/${kind}/${encodeURIComponent(filename)}`),
+  streamUrl: (sessionId: string) => withKey(`${API_URL}/sessions/${sessionId}/stream`),
   tools: () =>
     request<{ tools: Array<{ name: string; description: string; permissions?: string[] }> }>(
       "/tools",
@@ -333,4 +345,4 @@ export type ToolManifest = {
   permissions?: string[];
 };
 
-export { API_URL };
+export { API_URL, withKey };

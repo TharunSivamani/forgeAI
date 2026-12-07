@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -41,12 +43,62 @@ class SandboxResult:
     original_backend: str | None = None
 
 
+_DOCKER_CHECK_TTL_SECONDS = 30
+_CMD_BUILTINS = {"cd", "copy", "del", "dir", "echo", "mkdir", "move", "rmdir", "type"}
+_CMD_UNSAFE_CHARS = set('&|<>^%"\r\n')
+
+
+def _adapt_argv_for_windows(argv: list[str]) -> list[str]:
+    """
+    Make cmd built-ins and .cmd/.bat shims (npm, npx) runnable on Windows.
+
+    Both go through cmd.exe, which re-parses the command line, so arguments that
+    cmd would interpret are refused.
+    """
+    if os.name != "nt" or not argv:
+        return argv
+    resolved = shutil.which(argv[0])
+    if resolved is None and argv[0].lower() in _CMD_BUILTINS:
+        prefix = ["cmd", "/d", "/c", argv[0]]
+    elif resolved and resolved.lower().endswith((".cmd", ".bat")):
+        prefix = ["cmd", "/d", "/c", "call", resolved]
+    else:
+        return argv
+    for arg in argv[1:]:
+        if _CMD_UNSAFE_CHARS.intersection(arg):
+            raise PermissionError(
+                f"Argument {arg!r} contains characters that cmd.exe would interpret."
+            )
+    return [*prefix, *argv[1:]]
+
+
+async def _kill_tree(process: asyncio.subprocess.Process) -> None:
+    """Kill a process and its children, then reap it."""
+    try:
+        if os.name == "nt":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill",
+                "/T",
+                "/F",
+                "/PID",
+                str(process.pid),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        process.kill()
+    await process.communicate()
+
+
 class SandboxManager:
     """
     Ephemeral execution sandbox.
 
     Backends:
-    - auto: docker when the CLI is available, else local (with warning)
+    - auto: docker when its daemon is reachable, else local (with warning)
     - local: subprocess with timeout (host env, project/workdir cwd)
     - docker: containerized run - FAILS if Docker unavailable (no silent downgrade)
     
@@ -59,6 +111,7 @@ class SandboxManager:
     def __init__(self):
         self._active: dict[str, dict[str, Any]] = {}
         self._downgrade_warned: bool = False
+        self._docker_check: tuple[float, bool] | None = None
 
     def resolve_backend(self, strict: bool = False) -> str:
         """
@@ -80,8 +133,8 @@ class SandboxManager:
             if not self.docker_available():
                 if strict or configured == "docker":
                     raise SandboxUnavailableError(
-                        "SANDBOX_BACKEND is set to 'docker' but Docker CLI is not available. "
-                        "Either install Docker, set SANDBOX_BACKEND='auto' to allow fallback, "
+                        "SANDBOX_BACKEND is set to 'docker' but Docker is not available. "
+                        "Either install and start Docker, set SANDBOX_BACKEND='auto' to allow fallback, "
                         "or set SANDBOX_BACKEND='local' if sandboxing is not required."
                     )
             return "docker"
@@ -103,7 +156,26 @@ class SandboxManager:
         return "local"
 
     def docker_available(self) -> bool:
-        return shutil.which("docker") is not None
+        """True when the CLI exists and the daemon answers (cached briefly)."""
+        now = time.monotonic()
+        if self._docker_check and now - self._docker_check[0] < _DOCKER_CHECK_TTL_SECONDS:
+            return self._docker_check[1]
+        available = False
+        if shutil.which("docker") is not None:
+            try:
+                available = (
+                    subprocess.run(
+                        ["docker", "info"],
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                    ).returncode
+                    == 0
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                available = False
+        self._docker_check = (now, available)
+        return available
     
     def get_backend_status(self) -> dict[str, Any]:
         """
@@ -138,6 +210,7 @@ class SandboxManager:
         network: bool | None = None,
         mounts: dict[str, str] | None = None,
         strict: bool | None = None,
+        backend: str | None = None,
     ) -> SandboxResult:
         """
         Execute a command in the configured sandbox backend.
@@ -170,11 +243,12 @@ class SandboxManager:
             strict = (configured == "docker")
         
         # This will raise SandboxUnavailableError if strict and Docker unavailable
-        backend = self.resolve_backend(strict=strict)
-        
+        forced = backend is not None
+        if backend is None:
+            backend = await asyncio.to_thread(self.resolve_backend, strict)
+
         # Track if we downgraded
-        downgraded = (configured in ("docker", "auto") and backend == "local" 
-                     and not self.docker_available())
+        downgraded = not forced and configured in ("docker", "auto") and backend == "local"
 
         self._active[sandbox_id] = {
             "started": time.time(),
@@ -230,9 +304,12 @@ class SandboxManager:
         merged_env = os.environ.copy()
         merged_env.update(env)
 
+        # Own process group on POSIX so a timeout can kill children too.
+        group = {} if os.name == "nt" else {"start_new_session": True}
         if isinstance(command, str):
             process = await asyncio.create_subprocess_shell(
                 command,
+                **group,
                 cwd=str(workdir),
                 env=merged_env,
                 stdout=asyncio.subprocess.PIPE,
@@ -240,7 +317,8 @@ class SandboxManager:
             )
         else:
             process = await asyncio.create_subprocess_exec(
-                *command,
+                *_adapt_argv_for_windows(command),
+                **group,
                 cwd=str(workdir),
                 env=merged_env,
                 stdout=asyncio.subprocess.PIPE,
@@ -250,8 +328,7 @@ class SandboxManager:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
         except TimeoutError:
-            process.kill()
-            await process.communicate()
+            await _kill_tree(process)
             return SandboxResult(
                 success=False,
                 stderr=f"Sandbox timed out after {timeout}s",
@@ -294,12 +371,13 @@ class SandboxManager:
             )
 
         cmd_parts = command if isinstance(command, list) else ["bash", "-lc", command]
+        container = f"forge-{sandbox_id[:8]}"
         docker_cmd = [
             "docker",
             "run",
             "--rm",
             "--name",
-            f"forge-{sandbox_id[:8]}",
+            container,
             f"--cpus={settings.SANDBOX_CPU_LIMIT}",
             f"--memory={settings.SANDBOX_MEMORY_MB}m",
             "-v",
@@ -325,6 +403,15 @@ class SandboxManager:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
         except TimeoutError:
+            # Killing the CLI client leaves the container running; stop it first.
+            killer = await asyncio.create_subprocess_exec(
+                "docker",
+                "kill",
+                container,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await killer.wait()
             process.kill()
             await process.communicate()
             return SandboxResult(

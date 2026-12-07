@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,13 +28,21 @@ class Storage:
         self._init_db()
         self.ensure_default_user()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """A short-lived connection: commits (or rolls back) and always closes."""
+        conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            # Readers no longer block the writer (persisted in the database file).
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS users (
@@ -237,10 +247,11 @@ class Storage:
                 """,
                 (root, now, session_id, user_id),
             )
-        meta = paths.read_json(paths.meta_path(user_id, session_id), session)
-        meta["project_root"] = root
-        meta["updated_at"] = now
-        paths.write_json(paths.meta_path(user_id, session_id), meta)
+        with paths.lock:
+            meta = paths.read_json(paths.meta_path(user_id, session_id), session)
+            meta["project_root"] = root
+            meta["updated_at"] = now
+            paths.write_json(paths.meta_path(user_id, session_id), meta)
         self.audit(
             "session.project_root",
             {"session_id": session_id, "user_id": user_id, "project_root": root},
@@ -378,11 +389,12 @@ class Storage:
                 )
         session = self.get_session(session_id)
         if session:
-            meta = paths.read_json(paths.meta_path(session["user_id"], session_id), session)
-            meta["updated_at"] = now
-            if title:
-                meta["title"] = title
-            paths.write_json(paths.meta_path(session["user_id"], session_id), meta)
+            with paths.lock:
+                meta = paths.read_json(paths.meta_path(session["user_id"], session_id), session)
+                meta["updated_at"] = now
+                if title:
+                    meta["title"] = title
+                paths.write_json(paths.meta_path(session["user_id"], session_id), meta)
 
     def add_message(
         self,
@@ -639,11 +651,12 @@ class Storage:
                 ),
             )
         meta_path = paths.meta_path(user_id, session_id)
-        meta = paths.read_json(meta_path, {})
-        meta["prompt_tokens"] = int(meta.get("prompt_tokens", 0)) + prompt_tokens
-        meta["completion_tokens"] = int(meta.get("completion_tokens", 0)) + completion_tokens
-        meta["total_tokens"] = int(meta.get("total_tokens", 0)) + total
-        paths.write_json(meta_path, meta)
+        with paths.lock:
+            meta = paths.read_json(meta_path, {})
+            meta["prompt_tokens"] = int(meta.get("prompt_tokens", 0)) + prompt_tokens
+            meta["completion_tokens"] = int(meta.get("completion_tokens", 0)) + completion_tokens
+            meta["total_tokens"] = int(meta.get("total_tokens", 0)) + total
+            paths.write_json(meta_path, meta)
         return {
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,

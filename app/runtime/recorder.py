@@ -8,7 +8,6 @@ growth. Log files are automatically rotated when they exceed the size limit.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from collections import deque
 from dataclasses import asdict, dataclass, field

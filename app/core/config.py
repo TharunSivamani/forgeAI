@@ -8,10 +8,13 @@ Use .get_secret_value() when you need the actual string value.
 from pathlib import Path
 
 from pydantic import SecretStr
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # Ignore unknown keys so an older .env does not stop the app from starting.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     APP_NAME: str = "ForgeAI"
     APP_VERSION: str = "0.2.1"
 
@@ -40,10 +43,11 @@ class Settings(BaseSettings):
 
     BROWSER_TIMEOUT_SECONDS: int = 30
     BROWSER_MAX_TEXT_CHARS: int = 8000
+    # Allow the browser tool to reach localhost / private-network addresses.
+    BROWSER_ALLOW_PRIVATE: bool = False
 
     LLM_PROVIDER: str = "ollama"
     LLM_FALLBACK_PROVIDERS: str = ""
-    PLANNER_MODE: str = "auto"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_THINK: bool = True
     VLLM_BASE_URL: str = "http://localhost:8001/v1"
@@ -60,17 +64,13 @@ class Settings(BaseSettings):
     # Optional default project when CLI/API omit an explicit path (empty = none).
     DEFAULT_PROJECT_ROOT: str | None = None
 
-    MAX_WORKSPACE_BYTES: int = 100 * 1024 * 1024
-    TASK_WORKERS: int = 2
+    MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     AGENT_MAX_STEPS: int = 12
-    AGENT_AUTO_APPROVE: bool = True
-    AGENT_APPROVAL_TOOLS: str = "terminal,write_file,patch,browser"
+    # Approximate history budget; the oldest turns are left out beyond it.
+    MAX_HISTORY_TOKENS: int = 60_000
 
-    class Config:
-        env_file = ".env"
-    
     # Helper methods to safely get secret values
     def get_openai_api_key(self) -> str | None:
         """Get OpenAI API key value, or None if not set."""
@@ -132,14 +132,6 @@ class Settings(BaseSettings):
             for item in self.CORS_ORIGINS.split(",")
             if item.strip()
         ]
-
-    @property
-    def agent_approval_tools(self) -> set[str]:
-        return {
-            item.strip().lower()
-            for item in self.AGENT_APPROVAL_TOOLS.split(",")
-            if item.strip()
-        }
 
 
 settings = Settings()

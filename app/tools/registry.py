@@ -21,7 +21,12 @@ class ToolRegistry:
     def register(self, tool: BaseTool) -> None:
         """
         Register a tool using its manifest name.
+
+        Raises ValueError if the name is taken by another tool.
         """
+        existing = self.tools.get(tool.manifest.name)
+        if existing is not None and existing is not tool:
+            raise ValueError(f"Tool '{tool.manifest.name}' is already registered.")
         self.tools[tool.manifest.name] = tool
 
     def get(self, name: str) -> BaseTool:

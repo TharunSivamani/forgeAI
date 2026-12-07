@@ -6,11 +6,8 @@ import { usePathname } from "next/navigation";
 const links = [
   { href: "/", label: "Chat" },
   { href: "/profiles", label: "Profiles" },
-  { href: "/run", label: "Run" },
   { href: "/tools", label: "Tools" },
-  { href: "/sessions", label: "Sessions" },
   { href: "/artifacts", label: "Artifacts" },
-  { href: "/ops", label: "Ops" },
 ];
 
 const FULLSCREEN = new Set(["/", "/artifacts", "/profiles"]);
@@ -38,7 +35,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ForgeAI
             </p>
             <p className="mt-1 max-w-md text-sm text-steel-300">
-              Agent operating system console — plan, execute, inspect.
+              Agent operating system console — chat, tools, artifacts.
             </p>
           </div>
           <nav className="flex flex-wrap justify-end gap-1 pb-1">

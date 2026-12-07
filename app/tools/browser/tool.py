@@ -1,4 +1,7 @@
+import asyncio
+import ipaddress
 import time
+from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.schemas.tool_manifest import ToolManifest
@@ -49,6 +52,31 @@ manifest = ToolManifest(
 )
 
 
+async def check_url(url: str) -> None:
+    """
+    Allow only http(s) URLs that resolve to public addresses.
+
+    Raises ValueError otherwise. This does not defend against DNS rebinding.
+    """
+    parsed = urlsplit(url)
+    if parsed.scheme in {"data", "blob", "about"}:
+        return
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Only http and https URLs are allowed.")
+    if settings.BROWSER_ALLOW_PRIVATE:
+        return
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(parsed.hostname, None)
+    except OSError as exc:
+        raise ValueError(f"Cannot resolve host: {parsed.hostname}") from exc
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
+            raise ValueError(
+                f"Blocked non-public address for host {parsed.hostname}. "
+                "Set BROWSER_ALLOW_PRIVATE=true to allow it."
+            )
+
+
 class BrowserTool(BaseTool):
     manifest = manifest
 
@@ -84,7 +112,20 @@ class BrowserTool(BaseTool):
                 browser = await playwright.chromium.launch(headless=True)
                 try:
                     page = await browser.new_page()
+
+                    async def guard(route):
+                        try:
+                            await check_url(route.request.url)
+                        except ValueError:
+                            await route.abort()
+                        else:
+                            await route.continue_()
+
+                    await check_url(url)
+                    await page.route("**/*", guard)
                     await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+                    # Redirect hops bypass the route handler, so check where we landed.
+                    await check_url(page.url)
 
                     if action == "navigate":
                         output = {

@@ -43,7 +43,6 @@ logger.info("ForgeAI started")
 Create a `.env`:
 
 ```env
-PLANNER_MODE=keyword
 SANDBOX_BACKEND=docker
 OPENAI_API_KEY=sk-...
 ANTHROPIC_API_KEY=sk-ant-...

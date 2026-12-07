@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -108,14 +109,19 @@ class ForgePaths:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    # Request handlers run in a thread pool; a reader must not see a half-written file.
+    lock = threading.RLock()
+
     def write_json(self, path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        with self.lock:
+            path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     def read_json(self, path: Path, default: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not path.exists():
-            return default or {}
-        return json.loads(path.read_text(encoding="utf-8"))
+        with self.lock:
+            if not path.exists():
+                return default or {}
+            return json.loads(path.read_text(encoding="utf-8"))
 
     def append_jsonl(self, path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
