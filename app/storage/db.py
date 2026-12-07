@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.config import settings
-from app.storage.paths import paths
+from app.storage.paths import paths, safe_id
 
 
 def _now() -> str:
@@ -121,7 +121,7 @@ class Storage:
         role: str = "member",
         user_id: str | None = None,
     ) -> dict[str, Any]:
-        user_id = user_id or paths.new_id()
+        user_id = safe_id(user_id or paths.new_id())
         created = _now()
         with self._connect() as conn:
             conn.execute(
@@ -581,7 +581,7 @@ class Storage:
         session_id: str,
         filename: str,
     ) -> dict[str, Any] | None:
-        folder = paths.retained_artifacts_session_dir(user_id, session_id)
+        folder = paths.retained_artifacts_session_dir(user_id, session_id, create=False)
         name = Path(filename).name
         if name == "_meta.json":
             return None

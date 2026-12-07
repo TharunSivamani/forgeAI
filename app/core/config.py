@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     SANDBOX_CPU_LIMIT: float = 1.0
     SANDBOX_MEMORY_MB: int = 512
     SANDBOX_TIMEOUT_SECONDS: int = 30
+    SANDBOX_MAX_OUTPUT_BYTES: int = 1_000_000  # per stream; the middle is dropped
     SANDBOX_NETWORK: bool = False
     DOCKER_IMAGE: str = "python:3.11-slim"
     SANDBOX_FOR_TERMINAL: bool = True

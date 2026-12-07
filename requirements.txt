@@ -30,6 +30,6 @@ typing-inspection==0.4.2
 typing_extensions==4.16.0
 uvicorn==0.52.1
 playwright==1.54.0
-python-multipart==0.0.20
+python-multipart==0.0.34
 prompt_toolkit>=3.0.36
 pytest-asyncio>=0.21.0

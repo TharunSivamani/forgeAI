@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+
 from app.core.logger import logger, request_id
 
 
@@ -33,3 +36,40 @@ class RequestIdMiddleware:
             raise
         finally:
             request_id.reset(token)
+
+
+class BodyLimitMiddleware:
+    """
+    Reject oversized request bodies while they arrive.
+
+    Multipart bodies are parsed before the route (and the API key check) runs,
+    so a limit inside the handler is too late.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        too_large = f"Request body exceeds {self.max_bytes} bytes"
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            response = JSONResponse({"detail": too_large}, status_code=413)
+            await response(scope, receive, send)
+            return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                raise HTTPException(status_code=413, detail=too_large)
+            return message
+
+        await self.app(scope, limited_receive, send)

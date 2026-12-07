@@ -11,6 +11,7 @@ from app.llm.profiles import (
     profile_public,
     profile_store,
     resolve_llm_config,
+    same_destination,
 )
 
 router = APIRouter()
@@ -63,16 +64,11 @@ async def list_llm_profiles():
 @router.post("/llm/profiles")
 async def create_llm_profile(request: LLMProfileCreate):
     try:
-        existing = profile_store.get_profile(request.name)
-        api_key = request.api_key
-        # Keep existing secret when the UI omits/blank-leaves the key on edit.
-        if (api_key is None or api_key == "") and existing and existing.api_key:
-            api_key = existing.api_key
         profile = LLMProfile(
             name=request.name,
             provider=request.provider,
             base_url=request.base_url or default_base_url(request.provider),
-            api_key=api_key,
+            api_key=request.api_key,
             model=request.model,
         )
         saved = profile_store.upsert_profile(profile, activate=request.activate)
@@ -112,7 +108,8 @@ async def list_llm_models(request: LLMModelsRequest):
             raise HTTPException(status_code=404, detail="Profile not found")
         provider = profile.provider
         base_url = base_url or profile.base_url
-        if not api_key:
+        saved_url = profile.base_url or default_base_url(provider)
+        if not api_key and same_destination(base_url or saved_url, saved_url):
             api_key = profile.api_key
     models, error = await fetch_models_detailed(
         provider=provider,

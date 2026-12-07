@@ -73,6 +73,33 @@ def _adapt_argv_for_windows(argv: list[str]) -> list[str]:
     return [*prefix, *argv[1:]]
 
 
+async def _read_capped(stream: asyncio.StreamReader, limit: int) -> bytes:
+    """Drain a pipe, keeping only the start and end of what it produces."""
+    half = max(limit // 2, 1)
+    head, tail, dropped = bytearray(), bytearray(), 0
+    while chunk := await stream.read(65536):
+        room = half - len(head)
+        head += chunk[:room]
+        tail += chunk[room:]
+        if len(tail) > half:
+            dropped += len(tail) - half
+            del tail[:-half]
+    if dropped:
+        head += f"\n[... {dropped} bytes omitted ...]\n".encode()
+    return bytes(head + tail)
+
+
+async def _communicate(process: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """Like process.communicate(), without holding all of the output in memory."""
+    limit = settings.SANDBOX_MAX_OUTPUT_BYTES
+    stdout, stderr = await asyncio.gather(
+        _read_capped(process.stdout, limit),
+        _read_capped(process.stderr, limit),
+    )
+    await process.wait()
+    return stdout, stderr
+
+
 async def _kill_tree(process: asyncio.subprocess.Process) -> None:
     """Kill a process and its children, then reap it."""
     try:
@@ -91,7 +118,7 @@ async def _kill_tree(process: asyncio.subprocess.Process) -> None:
             os.killpg(process.pid, signal.SIGKILL)
     except (OSError, ProcessLookupError):
         process.kill()
-    await process.communicate()
+    await _communicate(process)
 
 
 class SandboxManager:
@@ -327,7 +354,7 @@ class SandboxManager:
             )
 
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            stdout, stderr = await asyncio.wait_for(_communicate(process), timeout=timeout)
         except TimeoutError:
             await _kill_tree(process)
             return SandboxResult(
@@ -402,7 +429,7 @@ class SandboxManager:
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+            stdout, stderr = await asyncio.wait_for(_communicate(process), timeout=timeout)
         except TimeoutError:
             # Killing the CLI client leaves the container running; stop it first.
             killer = await asyncio.create_subprocess_exec(
@@ -414,7 +441,7 @@ class SandboxManager:
             )
             await killer.wait()
             process.kill()
-            await process.communicate()
+            await _communicate(process)
             return SandboxResult(
                 success=False,
                 stderr=f"Docker sandbox timed out after {timeout}s",

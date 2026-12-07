@@ -5,6 +5,7 @@ import os
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -189,8 +190,18 @@ class ProfileStore:
         profile.created_at = existing.created_at if existing else now
         if profile.base_url:
             profile.base_url = profile.base_url.rstrip("/")
-        # Preserve existing secret when caller omits api_key (UI "leave blank").
-        if (profile.api_key is None or profile.api_key == "") and existing and existing.api_key:
+        # Preserve the secret when the caller omits api_key (UI "leave blank"),
+        # but never carry it over to a different provider or server.
+        if (
+            not profile.api_key
+            and existing
+            and existing.api_key
+            and existing.provider == provider
+            and same_destination(
+                existing.base_url or default_base_url(provider),
+                profile.base_url or default_base_url(provider),
+            )
+        ):
             profile.api_key = existing.api_key
         profiles[name] = profile
         self._save_all(profiles)
@@ -230,6 +241,20 @@ class ProfileStore:
 
 
 profile_store = ProfileStore()
+
+
+def same_destination(first: str | None, second: str | None) -> bool:
+    """True when both URLs have the same scheme, host and port."""
+
+    def origin(url: str | None) -> tuple:
+        parsed = urlsplit(url or "")
+        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+        return parsed.scheme, parsed.hostname, port
+
+    try:
+        return origin(first) == origin(second)
+    except ValueError:  # malformed port
+        return False
 
 
 def default_base_url(provider: str) -> str | None:
@@ -335,12 +360,15 @@ def resolve_llm_config(profile_name: str | None = None) -> ResolvedLLMConfig:
         provider = profile.provider
         base_url = profile.base_url or default_base_url(provider)
         api_key = profile.api_key
-        if provider == "openai" and not api_key:
+        # Environment keys are only sent to the provider's configured server;
+        # a profile pointing elsewhere has to carry its own key.
+        trusted = same_destination(base_url, default_base_url(provider))
+        if provider == "openai" and not api_key and trusted:
             api_key = settings.get_openai_api_key()
         if provider == "anthropic" and not api_key:
-            api_key = settings.get_anthropic_api_key()
+            api_key = settings.get_anthropic_api_key()  # the endpoint is fixed
         if provider in {"vllm", "openai_compatible", "litellm"} and not api_key:
-            api_key = settings.get_openai_api_key() or "EMPTY"
+            api_key = (settings.get_openai_api_key() if trusted else None) or "EMPTY"
         model = profile.model or settings.MODEL_NAME
         return ResolvedLLMConfig(
             provider=provider,

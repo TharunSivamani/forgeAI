@@ -51,7 +51,7 @@ def list_sessions(user_id: str = Depends(resolve_user_id)):
 
 
 @router.delete("/sessions")
-def delete_all_sessions(
+async def delete_all_sessions(
     keep_artifacts: bool = True,
     user_id: str = Depends(resolve_user_id),
 ):
@@ -59,16 +59,20 @@ def delete_all_sessions(
     Delete every chat/session for the current user.
     By default artifacts are retained under the user's retained_artifacts store.
     """
+    if any(chat_loop.is_busy(item["session_id"]) for item in storage.list_sessions(user_id)):
+        raise HTTPException(status_code=409, detail="Stop the running reply before clearing chats.")
     result = storage.delete_all_sessions(user_id, keep_artifacts=keep_artifacts)
     return result
 
 
-@router.delete("/sessions/{session_id}")
-def delete_session(
+@router.delete("/sessions/{session_id}", dependencies=[Depends(get_owned_session)])
+async def delete_session(
     session_id: str,
     keep_artifacts: bool = True,
     user_id: str = Depends(resolve_user_id),
 ):
+    if chat_loop.is_busy(session_id):
+        raise HTTPException(status_code=409, detail="Stop the running reply before deleting.")
     if not storage.delete_session(session_id, user_id, keep_artifacts=keep_artifacts):
         raise HTTPException(status_code=404, detail="Session not found")
     return {

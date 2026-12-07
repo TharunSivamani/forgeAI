@@ -1,12 +1,12 @@
-import asyncio
-import ipaddress
 import time
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 from app.core.config import settings
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
+from app.tools.browser.proxy import BLOCKED_HEADER, GuardProxy, public_addresses
 from app.tools.filesystem.paths import get_workspace_root, resolve_workspace_path
 
 manifest = ToolManifest(
@@ -56,7 +56,7 @@ async def check_url(url: str) -> None:
     """
     Allow only http(s) URLs that resolve to public addresses.
 
-    Raises ValueError otherwise. This does not defend against DNS rebinding.
+    Raises ValueError otherwise. Later requests are checked by GuardProxy.
     """
     parsed = urlsplit(url)
     if parsed.scheme in {"data", "blob", "about"}:
@@ -65,16 +65,33 @@ async def check_url(url: str) -> None:
         raise ValueError("Only http and https URLs are allowed.")
     if settings.BROWSER_ALLOW_PRIVATE:
         return
+    await public_addresses(parsed.hostname, parsed.port or 0)
+
+
+async def _goto(page, url: str, proxy: GuardProxy | None) -> None:
+    blocked = "Blocked: the page led to a non-public address ({})."
     try:
-        infos = await asyncio.get_running_loop().getaddrinfo(parsed.hostname, None)
-    except OSError as exc:
-        raise ValueError(f"Cannot resolve host: {parsed.hostname}") from exc
-    for info in infos:
-        if not ipaddress.ip_address(info[4][0].split("%")[0]).is_global:
-            raise ValueError(
-                f"Blocked non-public address for host {parsed.hostname}. "
-                "Set BROWSER_ALLOW_PRIVATE=true to allow it."
-            )
+        response = await page.goto(
+            url,
+            wait_until="domcontentloaded",
+            timeout=settings.BROWSER_TIMEOUT_SECONDS * 1000,
+        )
+    except Exception:
+        if proxy and proxy.blocked:
+            raise ValueError(blocked.format(proxy.blocked[-1])) from None
+        raise
+    if proxy and response and response.headers.get(BLOCKED_HEADER):
+        raise ValueError(blocked.format(proxy.blocked[-1]))
+
+
+def _launch_options(proxy: GuardProxy | None) -> dict:
+    if proxy is None:
+        return {}
+    return {
+        # "<-loopback>" stops Chromium from skipping the proxy for localhost.
+        "proxy": {"server": proxy.url, "bypass": "<-loopback>"},
+        "args": ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+    }
 
 
 class BrowserTool(BaseTool):
@@ -104,26 +121,14 @@ class BrowserTool(BaseTool):
             if not url:
                 raise ValueError("URL is required.")
 
-            timeout_ms = settings.BROWSER_TIMEOUT_SECONDS * 1000
+            await check_url(url)
+            guard = nullcontext() if settings.BROWSER_ALLOW_PRIVATE else GuardProxy()
 
-            async with async_playwright() as playwright:
-                browser = await playwright.chromium.launch(headless=True)
+            async with guard as proxy, async_playwright() as playwright:
+                browser = await playwright.chromium.launch(headless=True, **_launch_options(proxy))
                 try:
                     page = await browser.new_page()
-
-                    async def guard(route):
-                        try:
-                            await check_url(route.request.url)
-                        except ValueError:
-                            await route.abort()
-                        else:
-                            await route.continue_()
-
-                    await check_url(url)
-                    await page.route("**/*", guard)
-                    await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-                    # Redirect hops bypass the route handler, so check where we landed.
-                    await check_url(page.url)
+                    await _goto(page, url, proxy)
 
                     if action == "navigate":
                         output = {

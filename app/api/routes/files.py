@@ -149,7 +149,7 @@ def download_retained_artifact(
     filename: str,
     user_id: str = Depends(resolve_user_id),
 ):
-    folder = paths.retained_artifacts_session_dir(user_id, session_id)
+    folder = paths.retained_artifacts_session_dir(user_id, session_id, create=False)
     name = Path(filename).name
     if name == "_meta.json":
         raise HTTPException(status_code=404, detail="File not found")
