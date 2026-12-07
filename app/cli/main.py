@@ -38,17 +38,37 @@ def _prompt(label: str, default: str | None = None) -> str:
 
 
 def cmd_tools(_: argparse.Namespace) -> None:
+    from app.cli.render import accent, bold, dim
+
     load_plugins()
-    for tool in registry.discover():
-        print(f"{tool.name:16} {tool.description}")
+    tools = list(registry.discover())
+    print()
+    print(f"  {bold(accent('tools'))}  {dim(f'({len(tools)} available)')}")
+    print()
+    for tool in tools:
+        print(f"  {accent(f'{tool.name:16}')} {dim(tool.description)}")
+    print()
 
 
 def cmd_sessions(args: argparse.Namespace) -> None:
+    from app.cli.render import accent, bold, dim
+
     user_id = args.user or settings.DEFAULT_USER_ID
     storage.ensure_default_user()
-    for session in storage.list_sessions(user_id):
+    sessions = list(storage.list_sessions(user_id))
+    print()
+    print(f"  {bold(accent('sessions'))}  {dim(f'({len(sessions)})')}")
+    print()
+    if not sessions:
+        print(f"  {dim('none yet — run: forge chat')}")
+        print()
+        return
+    for session in sessions:
         root = session.get("project_root") or "-"
-        print(f"{session['session_id']}  {session['title']}  project={root}")
+        sid = session["session_id"]
+        print(f"  {dim(sid[:8])}  {session['title']}")
+        print(f"  {' ' * 8}  {dim('project ' + root)}")
+    print()
 
 
 async def _chat(args: argparse.Namespace) -> None:
@@ -87,7 +107,11 @@ async def _chat(args: argparse.Namespace) -> None:
 
     if args.message:
         from app.agents.chat_loop import chat_loop
+        from app.cli.banner import ensure_utf8_stdio
+        from app.cli.render import refresh_glyphs, render_markdown
 
+        ensure_utf8_stdio()
+        refresh_glyphs()
         if state.profile:
             set_profile_override(state.profile)
         result = await chat_loop.run(
@@ -95,7 +119,9 @@ async def _chat(args: argparse.Namespace) -> None:
             session_id=session_id,
             content=args.message,
         )
-        print(result["content"])
+        content = (result.get("content") or "").strip()
+        if content:
+            render_markdown(content)
         return
 
     await run_repl(state)
@@ -236,16 +262,27 @@ def cmd_setup(args: argparse.Namespace) -> None:
 def cmd_profile(args: argparse.Namespace) -> None:
     action = args.profile_command
     if action == "list":
+        from app.cli.render import accent, bold, dim, green
+
         active = profile_store.get_active_name()
         items = profile_store.list_profiles()
+        print()
+        print(f"  {bold(accent('profiles'))}  {dim(f'({len(items)})')}")
+        print()
         if not items:
-            print("No profiles. Run: forge setup")
+            print(f"  {dim('none — run: forge setup')}")
+            print()
             return
         for profile in items:
-            mark = "*" if profile.name == active else " "
+            is_active = profile.name == active
+            mark = green("●") if is_active else dim("○")
+            name = f"{profile.name:28}"
+            name = bold(name) if is_active else name
             print(
-                f"{mark} {profile.name:20} {profile.provider:18} {profile.model or '-'}  {profile.base_url or '-'}"
+                f"  {mark} {name} {dim(profile.provider)}  "
+                f"{profile.model or dim('-')}  {dim(profile.base_url or '')}"
             )
+        print()
         return
 
     if action == "use":

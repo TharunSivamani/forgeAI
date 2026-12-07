@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.cli.banner import ensure_utf8_stdio, print_welcome_panel, thin_rule
+from app.cli.render import TurnPrinter
 from app.cli.select import Choice, select_option
 from app.core.config import settings
 from app.llm.profiles import (
@@ -438,65 +439,107 @@ def _poll_cancel_key() -> str | None:
     return None
 
 
-async def _run_with_pulse(state: ReplState, session_id: str, coro):
-    """Live pulse + ESC/Ctrl+C cancel while the agent works."""
+async def _stream_turn(state: ReplState, text: str) -> dict:
+    """Run one agent turn while live-rendering the streamed transcript.
+
+    Subscribes to the engine event bus and renders content/thinking/tool
+    activity as it arrives (Claude Code / Hermes style), with a spinner shown
+    only while we wait for the first visible output. ESC / Ctrl+C requests a
+    graceful cancel.
+    """
     from app.agents.chat_loop import chat_loop
 
-    frames = ["|", "/", "-", "\\"]
+    resolved = resolve_llm_config(state.profile)
+    printer = TurnPrinter(resolved.model or "-")
+    queue = chat_loop.subscribe(state.session_id)
     stop = asyncio.Event()
     start = time.monotonic()
     state.generating = True
 
-    async def pulse() -> None:
-        i = 0
-        while not stop.is_set():
-            elapsed = format_duration(time.monotonic() - start)
-            live = format_duration(time.monotonic() - state.started_at)
-            sys.stdout.write(
-                f"\r  {accent(frames[i % len(frames)])} "
-                f"{dim('forging')} {elapsed}  {dim('|')}  "
-                f"{dim('live')} {live}  {dim('|')}  "
-                f"{format_tokens(state.session_tokens)} tok  {dim('|')}  "
-                f"{dim('esc/ctrl+c stop')}   "
-            )
-            sys.stdout.flush()
-            i += 1
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=0.08)
-            except asyncio.TimeoutError:
-                pass
+    run_task = asyncio.create_task(
+        chat_loop.run(
+            user_id=state.user_id,
+            session_id=state.session_id,
+            content=text,
+        )
+    )
 
     async def watch_keys() -> None:
         while not stop.is_set():
             key = await asyncio.to_thread(_poll_cancel_key)
-            if key in {"\x1b"}:  # ESC
-                chat_loop.request_cancel(session_id)
-                sys.stdout.write(f"\n  {dim('stopping...')}\n")
-                sys.stdout.flush()
-                return
-            if key in {"\x03"}:  # Ctrl+C
-                chat_loop.request_cancel(session_id)
-                sys.stdout.write(f"\n  {dim('stopping...')}\n")
-                sys.stdout.flush()
+            if key in {"\x1b", "\x03"}:  # ESC or Ctrl+C
+                chat_loop.request_cancel(state.session_id)
                 return
             await asyncio.sleep(0.05)
 
-    pulse_task = asyncio.create_task(pulse())
     watch_task = asyncio.create_task(watch_keys())
+
+    frames = ["|", "/", "-", "\\"]
+    spin_i = 0
+    spinning = False
+
+    def clear_spinner() -> None:
+        nonlocal spinning
+        if spinning:
+            sys.stdout.write("\r" + " " * 72 + "\r")
+            sys.stdout.flush()
+            spinning = False
+
     try:
-        return await coro
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=0.1)
+            except asyncio.TimeoutError:
+                if run_task.done() and queue.empty():
+                    break
+                spinning = True
+                elapsed = format_duration(time.monotonic() - start)
+                sys.stdout.write(
+                    f"\r  {accent(frames[spin_i % len(frames)])} "
+                    f"{dim('forging')} {elapsed}  {dim('|')}  "
+                    f"{dim('esc/ctrl+c stop')}   "
+                )
+                sys.stdout.flush()
+                spin_i += 1
+                continue
+
+            etype = event.get("type")
+            payload = event.get("payload", {})
+
+            if etype in {"ModelThinking", "AssistantThinking", "SessionTitle", "UserMessage"}:
+                continue
+
+            clear_spinner()
+
+            if etype == "ThinkingDelta":
+                printer.thinking_delta(str(payload.get("delta", "")))
+            elif etype == "ContentDelta":
+                printer.content_delta(str(payload.get("delta", "")))
+            elif etype == "ToolStarted":
+                printer.tool_started(payload)
+            elif etype == "ToolFinished":
+                printer.tool_finished(payload)
+            elif etype == "AssistantMessage":
+                # Non-streaming providers only deliver full content here.
+                if not printer.saw_content:
+                    printer.content_delta(str(payload.get("content", "")))
+            elif etype in {"ChatCompleted", "ChatCancelled"}:
+                break
     finally:
         stop.set()
+        clear_spinner()
+        watch_task.cancel()
+        try:
+            await watch_task
+        except asyncio.CancelledError:
+            pass
+        printer.finish()
+        chat_loop.unsubscribe(state.session_id, queue)
+        result = await run_task
         state.generating = False
-        for task in (pulse_task, watch_task):
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        sys.stdout.flush()
         state.last_turn_seconds = time.monotonic() - start
+
+    return result
 
 
 async def run_repl(state: ReplState) -> None:
@@ -510,6 +553,9 @@ async def run_repl(state: ReplState) -> None:
 
     quiet_logging()
     ensure_utf8_stdio()
+    from app.cli.render import refresh_glyphs
+
+    refresh_glyphs()
     if state.profile:
         set_profile_override(state.profile)
     else:
@@ -593,19 +639,10 @@ async def run_repl(state: ReplState) -> None:
         # Claude-like: don't re-box the prompt; just a thin turn divider.
         print()
         rule()
-        print()
 
         before = state.session_tokens
         try:
-            result = await _run_with_pulse(
-                state,
-                state.session_id,
-                chat_loop.run(
-                    user_id=state.user_id,
-                    session_id=state.session_id,
-                    content=text,
-                ),
-            )
+            result = await _stream_turn(state, text)
         except KeyboardInterrupt:
             chat_loop.request_cancel(state.session_id)
             print(f"\n  {dim('stopped')}")
@@ -614,13 +651,12 @@ async def run_repl(state: ReplState) -> None:
             print()
             continue
         except Exception as exc:  # noqa: BLE001
-            print(f"{_c('error', '31')} {exc}")
+            print(f"\n  {_c('error', '31')} {exc}")
             print()
             print_status_bar(state)
             print()
             continue
 
-        content = (result.get("content") or "").strip() or dim("(empty response)")
         cancelled = bool(result.get("cancelled"))
         stats = result.get("stats") or {}
         after = int(stats.get("total_tokens") or 0)
@@ -631,8 +667,6 @@ async def run_repl(state: ReplState) -> None:
         print()
         if cancelled:
             print(f"  {dim('(stopped)')}")
-        print(content)
-        print()
         rule()
         print_status_bar(state)
         print()
