@@ -116,7 +116,9 @@ def download_session_file(
     return FileResponse(target, filename=filename)
 
 
-@router.delete("/sessions/{session_id}/files/{kind}/{filename}")
+@router.delete(
+    "/sessions/{session_id}/files/{kind}/{filename}", dependencies=[Depends(get_owned_session)]
+)
 def delete_session_file(
     session_id: str,
     kind: str,

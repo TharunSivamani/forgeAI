@@ -19,13 +19,11 @@ router = APIRouter()
 
 class SessionCreate(BaseModel):
     title: str = "New chat"
-    user_id: str | None = None
     project_root: str | None = None
 
 
 class ChatRequest(BaseModel):
     content: str = ""
-    user_id: str | None = None
     attachments: list[str] = Field(default_factory=list)
 
 
@@ -34,13 +32,12 @@ def create_session(
     request: SessionCreate | None = None,
     user_id: str = Depends(resolve_user_id),
 ):
-    uid = (request.user_id if request else None) or user_id
-    if not storage.get_user(uid):
+    if not storage.get_user(user_id):
         raise HTTPException(status_code=404, detail="User not found")
     title = request.title if request else "New chat"
     project_root = request.project_root if request else None
     try:
-        return storage.create_session(uid, title=title, project_root=project_root)
+        return storage.create_session(user_id, title=title, project_root=project_root)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -48,6 +45,12 @@ def create_session(
 @router.get("/sessions")
 def list_sessions(user_id: str = Depends(resolve_user_id)):
     return {"sessions": storage.list_sessions(user_id)}
+
+
+@router.get("/sessions/search")
+def search_sessions(q: str, user_id: str = Depends(resolve_user_id)):
+    """Ids of chats whose title or messages contain the text."""
+    return {"session_ids": storage.search_sessions(user_id, q)}
 
 
 @router.delete("/sessions")
@@ -111,23 +114,19 @@ async def delete_last_turn(session_id: str):
     return removed
 
 
-@router.post("/sessions/{session_id}/chat")
+@router.post("/sessions/{session_id}/chat", dependencies=[Depends(get_owned_session)])
 async def session_chat(
     session_id: str,
     request: ChatRequest,
     user_id: str = Depends(resolve_user_id),
 ):
-    uid = request.user_id or user_id
-    session = storage.get_session(session_id)
-    if not session or session["user_id"] != uid:
-        raise HTTPException(status_code=404, detail="Session not found")
     if not (request.content or "").strip() and not request.attachments:
         raise HTTPException(status_code=400, detail="content or attachments required")
-    user = storage.get_user(uid)
+    user = storage.get_user(user_id)
     metrics.incr("chat.requests")
     try:
         result = await chat_loop.run(
-            user_id=uid,
+            user_id=user_id,
             session_id=session_id,
             content=request.content,
             role=user["role"] if user else "owner",

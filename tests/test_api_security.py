@@ -45,7 +45,8 @@ def test_upload_size_limit(monkeypatch):
     assert _upload(_session(), "big.bin", b"12345").status_code == 413
 
 
-def test_only_owner_can_create_users():
+def test_only_owner_can_create_users(monkeypatch):
+    monkeypatch.setattr(settings, "ALLOW_DEV_IDENTITY", True)
     viewer = storage.create_user(name="v", role="viewer")
     response = client.post(
         "/users",
@@ -59,8 +60,14 @@ def test_api_key(monkeypatch):
     monkeypatch.setattr(settings, "API_KEY", SecretStr("k"))
     assert client.get("/health").status_code == 401
     assert client.get("/health", headers={"X-API-Key": "k"}).status_code == 200
-    assert client.get("/health?api_key=k").status_code == 200
-    assert client.post("/users?api_key=k", json={"name": "x"}).status_code == 401
+    # Keys never go in URLs; the browser gets a cookie instead.
+    assert client.get("/health?api_key=k").status_code == 401
+    browser = TestClient(app)
+    login = browser.post("/auth/session", headers={"X-API-Key": "k"})
+    assert "HttpOnly" in login.headers["set-cookie"]
+    assert "k;" not in login.headers["set-cookie"]
+    assert browser.get("/health").status_code == 200
+    assert browser.post("/users", json={"name": "x"}).status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -102,7 +109,8 @@ def test_chat_turn_end_to_end(monkeypatch, tmp_path):
     assert client.get(f"/sessions/{session_id}").json()["title"] == "title"
 
 
-def test_other_users_session_is_not_found():
+def test_other_users_session_is_not_found(monkeypatch):
+    monkeypatch.setattr(settings, "ALLOW_DEV_IDENTITY", True)
     session_id = _session()
     other = storage.create_user(name="o", role="member")["user_id"]
     for path in ("", "/messages", "/files", "/stats", "/project", "/stream"):

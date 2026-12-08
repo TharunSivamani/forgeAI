@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useRef, useState } from "react";
+import { ReactNode, memo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -85,7 +85,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-export function MarkdownBody({
+export const MarkdownBody = memo(function MarkdownBody({
   content,
   showCopy = true,
   className = "",
@@ -117,4 +117,4 @@ export function MarkdownBody({
       )}
     </div>
   );
-}
+});

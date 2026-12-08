@@ -73,6 +73,28 @@ def _adapt_argv_for_windows(argv: list[str]) -> list[str]:
     return [*prefix, *argv[1:]]
 
 
+# What a local command needs to work. Everything else, API keys included, is withheld.
+_ENV_ALLOWED = {
+    "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+    "COMPUTERNAME", "COMSPEC", "HOME", "HOMEDRIVE", "HOMEPATH", "LANG", "LANGUAGE",
+    "LOCALAPPDATA", "LOGNAME", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT",
+    "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+    "PUBLIC", "SHELL", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TERM", "TMP", "TMPDIR",
+    "TZ", "USER", "USERNAME", "USERPROFILE", "VIRTUAL_ENV", "WINDIR",
+}  # fmt: skip
+
+
+def child_environment(extra: dict[str, str] | None = None) -> dict[str, str]:
+    passthrough = {name.upper() for name in settings.sandbox_env_passthrough}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name.upper() in _ENV_ALLOWED | passthrough or name.upper().startswith("LC_")
+    }
+    env.update(extra or {})
+    return env
+
+
 async def _read_capped(stream: asyncio.StreamReader, limit: int) -> bytes:
     """Drain a pipe, keeping only the start and end of what it produces."""
     half = max(limit // 2, 1)
@@ -140,6 +162,23 @@ class SandboxManager:
         self._active: dict[str, dict[str, Any]] = {}
         self._downgrade_warned: bool = False
         self._docker_check: tuple[float, bool] | None = None
+        # The CLI turns this on: a person is at the keyboard on their own machine.
+        self.local_exec_default = False
+
+    @property
+    def local_exec_allowed(self) -> bool:
+        if settings.ALLOW_LOCAL_EXEC is None:
+            return self.local_exec_default
+        return settings.ALLOW_LOCAL_EXEC
+
+    def require_isolation(self, backend: str) -> None:
+        """Refuse to run model-written code directly on the host unless allowed."""
+        if backend == "local" and not self.local_exec_allowed:
+            raise PermissionError(
+                "Running code without Docker is turned off for the API server. "
+                "Start Docker, or set ALLOW_LOCAL_EXEC=true to run on this machine "
+                "with no isolation."
+            )
 
     def resolve_backend(self, strict: bool = False) -> str:
         """
@@ -329,8 +368,7 @@ class SandboxManager:
         timeout: int,
     ) -> SandboxResult:
         start = time.perf_counter()
-        merged_env = os.environ.copy()
-        merged_env.update(env)
+        merged_env = child_environment(env)
 
         # Own process group on POSIX so a timeout can kill children too.
         group = {} if os.name == "nt" else {"start_new_session": True}

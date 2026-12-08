@@ -341,6 +341,9 @@ def cmd_profile(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from app.runtime.sandbox import sandbox_manager
+
+    sandbox_manager.local_exec_default = True
     # Support aliases: forge --setup, forge --webui, forgeai ui
     import sys
 

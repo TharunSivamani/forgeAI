@@ -10,24 +10,36 @@ ForgeAI follows the Hermes pattern:
 
 | Backend | Behavior |
 |---------|----------|
-| `auto` (default) | Use Docker when its daemon is reachable, else local (logs warning) |
-| `local` | Commands run on host inside the project/workspace root (inherits env, **no isolation**) |
-| `docker` | Ephemeral `docker run --rm` with project/workspace mounted at `/workspace`. **FAILS if Docker unavailable** |
+| `auto` (default) | Docker when its daemon is reachable, else local |
+| `local` | Commands run on the host inside the project folder, with **no isolation** |
+| `docker` | `docker run --rm` with the project mounted at `/workspace`. Fails if Docker is unavailable |
 
-### Important: Backend Strictness
+Any other value stops the app at startup.
 
-- **`SANDBOX_BACKEND=auto`**: Falls back to local with a warning if Docker is unavailable. Suitable for development.
-- **`SANDBOX_BACKEND=docker`**: **Fails with error** if Docker is unavailable. Use this in production to prevent silent security degradation.
-- **`SANDBOX_BACKEND=local`**: No isolation. Commands run directly on the host.
+## Running without Docker
 
-### Docker Requirements
+`ALLOW_LOCAL_EXEC` decides whether `terminal` and `python` scripts may run on the host:
 
-When using `docker` or `auto` backend, the Docker CLI must be available in the PATH of the process running the ForgeAI API. This means:
+| `ALLOW_LOCAL_EXEC` | CLI (`forge`) | API server and web UI |
+|---|---|---|
+| unset (default) | runs | refused |
+| `true` | runs | runs |
+| `false` | refused | refused |
 
-- When running directly: Install Docker Desktop or Docker Engine
-- When running in a container: Mount the Docker socket (`-v /var/run/docker.sock:/var/run/docker.sock`) AND include Docker CLI in the container image
+Python's expression mode uses a restricted interpreter and always works.
 
-**Note:** The default `docker-compose.yml` uses `python:3.11-slim` which does NOT include Docker CLI. If you need sandboxed execution in a containerized deployment, use `SANDBOX_BACKEND=local` or build a custom image with Docker-in-Docker support.
+Local commands get a minimal environment: system variables only, so API keys and
+tokens in the server's environment are not visible. Add names to
+`SANDBOX_ENV_PASSTHROUGH` if a tool needs them. This does **not** protect files:
+a local command runs as you and can read anything you can, including
+`~/.forgeai/llm/secrets.json`. Only Docker isolates.
+
+### Docker in containers
+
+The Compose API image has no Docker CLI, so code execution there is refused by
+default. For sandboxed execution in a container, build an image with the Docker
+CLI and mount the Docker socket. Mounting the socket gives that container control
+of the host's Docker, so treat it as privileged.
 
 ### Sandbox image
 
@@ -36,12 +48,6 @@ The default `python:3.11-slim` has no `git`, `node` or `npm`. To use those insid
 ```bash
 docker build -f docker/sandbox.Dockerfile -t forge-sandbox docker
 # then set DOCKER_IMAGE=forge-sandbox
-```
-
-```env
-SANDBOX_BACKEND=auto        # Falls back to local if Docker unavailable
-SANDBOX_BACKEND=docker      # Fails if Docker unavailable (recommended for production)
-SANDBOX_FOR_TERMINAL=true
 ```
 
 ```bash

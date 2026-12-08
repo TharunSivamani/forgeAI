@@ -17,12 +17,15 @@ export type ProfileOption = {
 };
 
 const MAX_IMAGES = 2;
+// Matches the server's default MAX_UPLOAD_BYTES.
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 export function Composer({
   input,
   pending,
   busy,
   loading,
+  progress,
   error,
   lastMessage,
   profiles,
@@ -41,6 +44,7 @@ export function Composer({
   pending: PendingAttachment[];
   busy: boolean;
   loading: boolean;
+  progress: string;
   error: string;
   /** Recalled with the up arrow when the box is empty. */
   lastMessage: string;
@@ -65,8 +69,13 @@ export function Composer({
     let imageSlots = Math.max(0, MAX_IMAGES - existing);
     const next: PendingAttachment[] = [];
     let skipped = 0;
+    const tooLarge: string[] = [];
 
     Array.from(fileList).forEach((file) => {
+      if (file.size > MAX_FILE_BYTES) {
+        tooLarge.push(file.name);
+        return;
+      }
       if (file.type.startsWith("image/")) {
         if (imageSlots <= 0) {
           skipped += 1;
@@ -81,7 +90,11 @@ export function Composer({
       });
     });
 
-    onError(skipped ? `Max ${MAX_IMAGES} images per prompt (skipped ${skipped}).` : "");
+    const problems = [
+      skipped ? `Max ${MAX_IMAGES} images per prompt (skipped ${skipped}).` : "",
+      tooLarge.length ? `Over 25 MB, not attached: ${tooLarge.join(", ")}.` : "",
+    ];
+    onError(problems.filter(Boolean).join(" "));
     if (next.length) onPending([...pending, ...next]);
   }
 
@@ -118,6 +131,7 @@ export function Composer({
                 type="button"
                 className="absolute -right-1 -top-1 rounded-full bg-black/80 px-1.5 text-[10px] text-white"
                 onClick={() => removePending(item.id)}
+                aria-label={`Remove ${item.file.name}`}
               >
                 ×
               </button>
@@ -197,6 +211,7 @@ export function Composer({
               }
             }}
             placeholder="Message ForgeAI…  (↑ recalls your last message)"
+            aria-label="Message"
             disabled={busy || loading}
           />
           {busy ? (
@@ -211,7 +226,16 @@ export function Composer({
           )}
         </div>
       </div>
-      {error && <p className="mx-auto mt-2 max-w-3xl text-sm text-red-300">{error}</p>}
+      {progress && (
+        <p role="status" className="mx-auto mt-2 max-w-3xl text-xs text-slate-400">
+          {progress}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mx-auto mt-2 max-w-3xl text-sm text-red-300">
+          {error}
+        </p>
+      )}
     </form>
   );
 }

@@ -7,10 +7,20 @@ const API_URL =
 const API_KEY = process.env.NEXT_PUBLIC_API_KEY || "";
 const authHeaders: Record<string, string> = API_KEY ? { "X-API-Key": API_KEY } : {};
 
-/** For URLs the browser loads itself (EventSource, <img>, <a>), which cannot send headers. */
-function withKey(url: string): string {
-  if (!API_KEY) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(API_KEY)}`;
+// EventSource, <img> and <a> cannot send headers, so the API sets a cookie for them.
+// The UI and API must be opened on the same host name for the browser to send it.
+let browserSession: Promise<unknown> | null = null;
+
+function ensureBrowserSession(): Promise<unknown> {
+  if (!API_KEY) return Promise.resolve();
+  browserSession ??= fetch(`${API_URL}/auth/session`, {
+    method: "POST",
+    headers: authHeaders,
+    credentials: "include",
+  }).catch(() => {
+    browserSession = null; // try again on the next request
+  });
+  return browserSession;
 }
 
 /** FastAPI errors arrive as {"detail": "..."}; show just the message. */
@@ -30,6 +40,7 @@ async function request<T>(
   init?: RequestInit,
   userId?: string,
 ): Promise<T> {
+  await ensureBrowserSession();
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: {
@@ -104,7 +115,13 @@ export type UserArtifact = {
 
 export const api = {
   me: (userId?: string) =>
-    request<{ user_id: string; name: string; role: string; stats: Record<string, number> }>(
+    request<{
+      user_id: string;
+      name: string;
+      role: string;
+      stats: Record<string, number>;
+      dev_identity?: boolean;
+    }>(
       "/users/me",
       undefined,
       userId,
@@ -280,8 +297,18 @@ export const api = {
     }>;
   },
   fileUrl: (sessionId: string, kind: "upload" | "artifact" | "workspace", filename: string) =>
-    withKey(`${API_URL}/sessions/${sessionId}/files/${kind}/${encodeURIComponent(filename)}`),
-  streamUrl: (sessionId: string) => withKey(`${API_URL}/sessions/${sessionId}/stream`),
+    `${API_URL}/sessions/${sessionId}/files/${kind}/${encodeURIComponent(filename)}`,
+  streamUrl: (sessionId: string) => `${API_URL}/sessions/${sessionId}/stream`,
+  openStream: (sessionId: string) =>
+    new EventSource(`${API_URL}/sessions/${sessionId}/stream`, {
+      withCredentials: Boolean(API_KEY),
+    }),
+  searchSessions: (query: string, userId?: string) =>
+    request<{ session_ids: string[] }>(
+      `/sessions/search?q=${encodeURIComponent(query)}`,
+      undefined,
+      userId,
+    ),
   tools: () =>
     request<{ tools: Array<{ name: string; description: string; permissions?: string[] }> }>(
       "/tools",
@@ -356,11 +383,10 @@ export type LLMProfile = {
   updated_at?: string;
 };
 
-/** @deprecated alias used by Tools page — prefer inline tool list type */
 export type ToolManifest = {
   name: string;
   description: string;
   permissions?: string[];
 };
 
-export { API_URL, withKey };
+export { API_URL };

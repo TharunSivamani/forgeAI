@@ -26,6 +26,7 @@ export function useChatStream(userId: string, handlers: Handlers) {
   const [thinking, setThinking] = useState("");
   const [content, setContent] = useState("");
   const [tools, setTools] = useState<LiveTool[]>([]);
+  const [offline, setOffline] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
@@ -33,6 +34,36 @@ export function useChatStream(userId: string, handlers: Handlers) {
     setThinking("");
     setContent("");
     setTools([]);
+    setOffline(false);
+  }
+
+  /** Open the event stream, retrying once. The reply arrives either way. */
+  function subscribe(sessionId: string, signal: AbortSignal, retries = 1): Promise<void> {
+    const source = api.openStream(sessionId);
+    sourceRef.current = source;
+    return new Promise<void>((resolve) => {
+      source.onmessage = (message) => {
+        let data: { type: string; payload?: Record<string, unknown> };
+        try {
+          data = JSON.parse(message.data);
+        } catch {
+          console.warn("Ignored a malformed stream message");
+          return;
+        }
+        if (data.type === "subscribed") resolve();
+        else if (data.type === "ChatCompleted") source.close();
+        else handleEvent(sessionId, data.type, data.payload || {});
+      };
+      source.onerror = () => {
+        source.close();
+        if (retries > 0 && !signal.aborted) {
+          void subscribe(sessionId, signal, retries - 1).then(resolve);
+          return;
+        }
+        if (!signal.aborted) setOffline(true);
+        resolve();
+      };
+    });
   }
 
   function handleEvent(sessionId: string, type: string, payload: Record<string, unknown>) {
@@ -85,24 +116,7 @@ export function useChatStream(userId: string, handlers: Handlers) {
     reset();
     setRunningId(sessionId);
 
-    const source = new EventSource(api.streamUrl(sessionId));
-    sourceRef.current = source;
-    const ready = new Promise<void>((resolve) => {
-      source.onmessage = (message) => {
-        const data = JSON.parse(message.data) as {
-          type: string;
-          payload?: Record<string, unknown>;
-        };
-        if (data.type === "subscribed") resolve();
-        else if (data.type === "ChatCompleted") source.close();
-        else handleEvent(sessionId, data.type, data.payload || {});
-      };
-      // Without a stream the reply still arrives with the chat request.
-      source.onerror = () => {
-        source.close();
-        resolve();
-      };
-    });
+    const ready = subscribe(sessionId, controller.signal);
 
     try {
       await ready;
@@ -112,7 +126,7 @@ export function useChatStream(userId: string, handlers: Handlers) {
       if (controller.signal.aborted) return null;
       throw err;
     } finally {
-      source.close();
+      sourceRef.current?.close();
       if (abortRef.current === controller) {
         abortRef.current = null;
         setRunningId(null);
@@ -132,5 +146,5 @@ export function useChatStream(userId: string, handlers: Handlers) {
     sourceRef.current?.close();
   }
 
-  return { runningId, thinking, content, tools, run, stop };
+  return { runningId, thinking, content, tools, offline, run, stop };
 }

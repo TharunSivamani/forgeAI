@@ -28,12 +28,19 @@ _TOOL_RESULT_MAX_CHARS = 8000
 _CHARS_PER_TOKEN = 4
 _TOKENS_PER_IMAGE = 1000
 _COMPACT_MAX_CHARS = 60_000
+_MAX_CACHED_IMAGE_BYTES = 5_000_000
 
 
-@lru_cache(maxsize=16)
-def _encode_file(path: str, mtime_ns: int, size: int) -> str:  # noqa: ARG001
+@lru_cache(maxsize=8)
+def _encode_cached(path: str, mtime_ns: int, size: int) -> str:  # noqa: ARG001
     """Base64 of a file; mtime and size are part of the key so edits invalidate it."""
     return base64.b64encode(Path(path).read_bytes()).decode("ascii")
+
+
+def _encode_file(path: str, mtime_ns: int, size: int) -> str:
+    # Large images are not cached, so the cache stays under about 50 MB.
+    encode = _encode_cached if size <= _MAX_CACHED_IMAGE_BYTES else _encode_cached.__wrapped__
+    return encode(path, mtime_ns, size)
 
 
 def _estimate_tokens(message: dict[str, Any]) -> int:
@@ -71,14 +78,34 @@ def _serialize_result(result: ToolResult) -> str:
     output = payload.get("output")
     if not isinstance(output, str):
         output = json.dumps(output, default=str)
-    return json.dumps(
-        {
-            "success": result.success,
-            "output": output[:6000] + " …[truncated]",
-            "error": (result.error or "")[:1000] or None,
-            "metadata": {"diff": (result.metadata.get("diff") or "")[:1500]},
-        }
+    keep = {"output": 6000, "error": 1000, "diff": 1500}
+    while True:
+        text = json.dumps(
+            {
+                "success": result.success,
+                "output": output[: keep["output"]] + " …[truncated]",
+                "error": (result.error or "")[: keep["error"]] or None,
+                "metadata": {"diff": (result.metadata.get("diff") or "")[: keep["diff"]]},
+            }
+        )
+        # Escaping can inflate text several times over, so measure the result.
+        if len(text) <= _TOOL_RESULT_MAX_CHARS or not any(keep.values()):
+            return text
+        keep = {name: size * 3 // 4 for name, size in keep.items()}
+
+
+def _describe_llm_error(exc: Exception) -> tuple[str, dict[str, Any]]:
+    """A message safe to store and show. The full error only goes to the log."""
+    cause = exc.__cause__ or exc
+    status = getattr(cause, "status_code", None) or getattr(
+        getattr(cause, "response", None), "status_code", None
     )
+    error = {"type": type(cause).__name__, "status": status}
+    reason = f"HTTP {status}" if status else error["type"]
+    return (
+        f"The model request failed ({reason}). Retry, run `forge doctor`, "
+        "or check the log for details."
+    ), error
 
 
 class ChatLoop:
@@ -102,6 +129,8 @@ class ChatLoop:
         items = self._queues.get(session_id, [])
         if queue in items:
             items.remove(queue)
+        if not items:
+            self._queues.pop(session_id, None)
 
     def request_cancel(self, session_id: str) -> bool:
         """Ask the active loop for this session to stop after the current await."""
@@ -172,10 +201,28 @@ class ChatLoop:
             if (rows[index].get("metadata") or {}).get("compaction"):
                 rows = rows[index:]
                 break
+        # Newest first, give out the image budget; older images are only named.
+        budget = settings.IMAGE_HISTORY_LIMIT
+        skip_images: set[str] = set()
+        for row in reversed(rows):
+            attachments = (row.get("metadata") or {}).get("attachments") or []
+            count = sum(1 for item in attachments if item.get("kind") == "image")
+            if count > budget and budget < settings.IMAGE_HISTORY_LIMIT:
+                skip_images.add(row["message_id"])
+                budget = 0
+            else:
+                budget -= count
         messages = [
             message
             for row in rows
-            if (message := self._to_message(row, session_id=session_id, user_id=user_id))
+            if (
+                message := self._to_message(
+                    row,
+                    session_id=session_id,
+                    user_id=user_id,
+                    with_images=row["message_id"] not in skip_images,
+                )
+            )
         ]
         return self._answer_orphaned_tool_calls(messages)
 
@@ -185,6 +232,7 @@ class ChatLoop:
         *,
         session_id: str,
         user_id: str,
+        with_images: bool = True,
     ) -> dict[str, Any] | None:
         role = row["role"]
         if role not in {"user", "assistant", "system", "tool"}:
@@ -207,6 +255,9 @@ class ChatLoop:
                     missing_names.append(attachment.get("name") or "file")
                     continue
                 if attachment.get("kind") != "image":
+                    continue
+                if not with_images:
+                    item["content"] += f"\n[Earlier image not re-sent: {attachment.get('name')}]"
                     continue
                 path = attachment.get("path") or ""
                 encoded = self._image_b64(path)
@@ -534,7 +585,7 @@ class ChatLoop:
                 self._raise_if_cancelled(session_id)
                 steps = step
                 await self._emit(session_id, "ModelThinking", {"step": step})
-                failed = False
+                failure: dict[str, Any] | None = None
 
                 async def on_delta(delta: StreamDelta, *, _step: int = step) -> None:
                     self._raise_if_cancelled(session_id)
@@ -562,8 +613,8 @@ class ChatLoop:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("LLM chat failed: %s", exc)
-                    response = LLMResponse(content=f"The LLM request failed: {exc}")
-                    failed = True
+                    message, failure = _describe_llm_error(exc)
+                    response = LLMResponse(content=message)
 
                 self._raise_if_cancelled(session_id)
 
@@ -639,7 +690,7 @@ class ChatLoop:
                         response,
                         extra={
                             "usage": self._usage_summary(usage),
-                            **({"stopped": "llm_error"} if failed else {}),
+                            **({"stopped": "llm_error", "error": failure} if failure else {}),
                         },
                         model_info=model_info,
                     ),

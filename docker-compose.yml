@@ -7,6 +7,10 @@ services:
       - FORGE_HOME=/app/data
       - FORGEAI_CONFIG=/app/data/config
       - SANDBOX_BACKEND=auto
+      # This image has no Docker, so terminal and Python scripts are refused unless
+      # you set ALLOW_LOCAL_EXEC=true (they then run inside this container, which
+      # can read ./data including saved provider keys).
+      - ALLOW_LOCAL_EXEC=${ALLOW_LOCAL_EXEC:-}
       - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
       # Set these two in your shell or .env to require a key.
       - API_KEY=${API_KEY:-}
@@ -15,16 +19,13 @@ services:
       - ./data:/app/data
 
   frontend:
-    image: node:22-alpine
-    working_dir: /app
-    command: sh -c "npm install && npm run dev -- -H 0.0.0.0 -p 3000"
+    build:
+      context: ./frontend
+      args:
+        - NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+        - NEXT_PUBLIC_API_KEY=${API_KEY:-}
     ports:
       - "127.0.0.1:3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
-      - NEXT_PUBLIC_API_KEY=${API_KEY:-}
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
     depends_on:
-      - api
+      api:
+        condition: service_healthy

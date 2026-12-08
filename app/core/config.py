@@ -6,8 +6,9 @@ Use .get_secret_value() when you need the actual string value.
 """
 
 from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -15,12 +16,12 @@ from app import __version__
 
 class Settings(BaseSettings):
     # Ignore unknown keys so an older .env does not stop the app from starting.
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     APP_NAME: str = "ForgeAI"
     APP_VERSION: str = __version__
 
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     PORT: int = 8000
 
     FORGE_HOME: str = "./data"
@@ -29,6 +30,8 @@ class Settings(BaseSettings):
     DEFAULT_USER_ID: str = "local"
     DEFAULT_USER_NAME: str = "Local User"
     DEFAULT_ROLE: str = "owner"
+    # Trust the X-Forge-User header. Development only: it is not authentication.
+    ALLOW_DEV_IDENTITY: bool = False
 
     LOG_LEVEL: str = "INFO"
 
@@ -63,7 +66,12 @@ class Settings(BaseSettings):
     OLLAMA_THINK: bool = True
     VLLM_BASE_URL: str = "http://localhost:8001/v1"
 
-    SANDBOX_BACKEND: str = "auto"  # auto | local | docker
+    SANDBOX_BACKEND: Literal["auto", "local", "docker"] = "auto"
+    # May terminal/python run on this machine without Docker?
+    # Unset: yes from the CLI, no from the API server.
+    ALLOW_LOCAL_EXEC: bool | None = None
+    # Extra environment variables that sandboxed commands may see (comma-separated).
+    SANDBOX_ENV_PASSTHROUGH: str = ""
     SANDBOX_CPU_LIMIT: float = 1.0
     SANDBOX_MEMORY_MB: int = 512
     SANDBOX_TIMEOUT_SECONDS: int = 30
@@ -77,11 +85,23 @@ class Settings(BaseSettings):
     DEFAULT_PROJECT_ROOT: str | None = None
 
     MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    MAX_WRITE_BYTES: int = 5 * 1024 * 1024  # largest file a tool may write
+    # Only the most recent images are sent back to the model.
+    IMAGE_HISTORY_LIMIT: int = 4
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     AGENT_MAX_STEPS: int = 12
     # Approximate history budget; the oldest turns are left out beyond it.
     MAX_HISTORY_TOKENS: int = 60_000
+
+    @field_validator("SANDBOX_BACKEND", mode="before")
+    @classmethod
+    def _normalize_backend(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @property
+    def sandbox_env_passthrough(self) -> set[str]:
+        return {item.strip() for item in self.SANDBOX_ENV_PASSTHROUGH.split(",") if item.strip()}
 
     # Helper methods to safely get secret values
     def get_openai_api_key(self) -> str | None:

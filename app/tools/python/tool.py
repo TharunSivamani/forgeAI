@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import operator
 import tempfile
 import time
@@ -10,13 +11,15 @@ from app.runtime.sandbox import SandboxResult, sandbox_manager
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
+from app.tools.safe_math import check_expression, safe_binop, safe_round
 from app.tools.workspace_paths import session_workspace
 
 manifest = ToolManifest(
     name="python",
     description=(
-        "Run restricted Python: short expressions (mode=auto) or a small script (mode=script). "
-        "Use for computation that needs Python, not for editing project files."
+        "Run Python. Short expressions (mode=auto) are evaluated with a restricted "
+        "interpreter. Scripts (mode=script, or anything with imports) are full Python with "
+        "no restrictions of their own. Not for editing project files."
     ),
     keywords=[
         "python",
@@ -77,7 +80,7 @@ _ALLOWED_BUILTINS = {
     "max": max,
     "sum": sum,
     "len": len,
-    "round": round,
+    "round": safe_round,
     "sorted": sorted,
     "True": True,
     "False": False,
@@ -87,6 +90,7 @@ _ALLOWED_BUILTINS = {
 
 class RestrictedPythonEvaluator(ast.NodeVisitor):
     def evaluate(self, expression: str) -> Any:
+        check_expression(expression)
         tree = ast.parse(expression, mode="eval")
         return self.visit(tree.body)
 
@@ -118,7 +122,7 @@ class RestrictedPythonEvaluator(ast.NodeVisitor):
         op_type = type(node.op)
         if op_type not in _BINARY_OPS:
             raise ValueError(f"Binary operator not allowed: {op_type.__name__}")
-        return _BINARY_OPS[op_type](self.visit(node.left), self.visit(node.right))
+        return safe_binop(_BINARY_OPS[op_type], self.visit(node.left), self.visit(node.right))
 
     def visit_Compare(self, node: ast.Compare) -> Any:
         left = self.visit(node.left)
@@ -161,7 +165,8 @@ async def _run_script(code: str) -> SandboxResult:
     project and deleting it afterwards.
     """
     workdir = session_workspace()
-    backend = sandbox_manager.resolve_backend()
+    backend = await asyncio.to_thread(sandbox_manager.resolve_backend)
+    sandbox_manager.require_isolation(backend)
     with tempfile.TemporaryDirectory(prefix="forge-script-") as scripts:
         script = Path(scripts) / "script.py"
         script.write_text(code, encoding="utf-8")

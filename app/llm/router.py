@@ -75,6 +75,7 @@ class LLMRouter:
         on_delta: DeltaCallback | None = None,
     ) -> LLMResponse:
         errors: list[str] = []
+        last_error: Exception | None = None
         resolved = resolve_llm_config(self.profile)
         for provider_name in self._providers():
             try:
@@ -143,10 +144,11 @@ class LLMRouter:
             except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, (ChatCancelled, asyncio.CancelledError)):
                     raise
+                last_error = exc
                 message = f"{provider_name}: {exc}"
                 errors.append(message)
                 logger.warning("LLM provider failed: %s", message)
-        raise RuntimeError("All LLM providers failed: " + " | ".join(errors))
+        raise RuntimeError("All LLM providers failed: " + " | ".join(errors)) from last_error
 
     def _parse_json_tool_decision(self, raw: str) -> dict[str, Any] | None:
         text = raw.strip()

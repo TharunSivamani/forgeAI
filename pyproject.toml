@@ -16,6 +16,7 @@ dependencies = [
   "httpx>=0.24.0",
   "openai>=1.0.0",
   "python-multipart>=0.0.31",
+  "regex>=2024.4.16",
   "python-dotenv>=1.0.0",
   "prompt_toolkit>=3.0.36",
   "playwright>=1.40.0",  # Required for browser tool

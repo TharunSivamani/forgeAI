@@ -9,7 +9,13 @@ from app.storage.db import storage
 
 
 def resolve_user_id(x_forge_user: str | None = Header(default=None)) -> str:
-    return x_forge_user or settings.DEFAULT_USER_ID
+    """
+    The user a request acts as. There are no per-user logins yet, so this is the
+    local user unless development identity switching is turned on.
+    """
+    if settings.ALLOW_DEV_IDENTITY and x_forge_user:
+        return x_forge_user
+    return settings.DEFAULT_USER_ID
 
 
 def get_owned_session(session_id: str, user_id: str = Depends(resolve_user_id)) -> dict:

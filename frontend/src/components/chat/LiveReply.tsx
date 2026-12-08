@@ -11,12 +11,14 @@ export function LiveReply({
   thinking,
   content,
   tools,
+  offline,
   onStop,
 }: {
   model: string;
   thinking: string;
   content: string;
   tools: LiveTool[];
+  offline: boolean;
   onStop: () => void;
 }) {
   return (
@@ -38,6 +40,11 @@ export function LiveReply({
           </button>
         </div>
       </div>
+      <p role="status" className={offline ? "mb-2 text-xs text-amber-300/90" : "sr-only"}>
+        {offline
+          ? "Live updates unavailable. The reply will appear when it is finished."
+          : "Generating a reply"}
+      </p>
       {thinking ? <ThinkingBlock thinking={thinking} live /> : null}
       {tools.length > 0 && (
         <div className="mb-3 space-y-2">

@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.api.deps import resolve_user_id
 from app.core.config import settings
 from app.observability.metrics import metrics
 from app.runtime.sandbox import sandbox_manager
+from app.security.auth import SESSION_COOKIE, session_token
 from app.tools.loader import registry
 
 router = APIRouter()
@@ -26,6 +27,21 @@ async def root():
 @router.get("/health")
 async def health():
     return {"status": "healthy", "version": settings.APP_VERSION}
+
+
+@router.post("/auth/session")
+async def create_browser_session(request: Request, response: Response):
+    """Set the cookie that lets the browser load streams, images and downloads."""
+    key = settings.get_api_key()
+    if key:
+        response.set_cookie(
+            SESSION_COOKIE,
+            session_token(key),
+            httponly=True,
+            samesite="strict",
+            secure=request.url.scheme == "https",
+        )
+    return {"ok": True}
 
 
 @router.post("/system/browse-folder")

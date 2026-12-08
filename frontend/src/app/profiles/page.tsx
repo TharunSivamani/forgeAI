@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { LLMProfile, api } from "@/lib/api";
 
 const PROVIDER_HINTS: Record<string, string> = {
@@ -37,6 +38,7 @@ export default function ProfilesPage() {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [pendingDelete, setPendingDelete] = useState<string | null>(null);
 
   async function refresh() {
     const [list, meta] = await Promise.all([api.llmProfiles(), api.llmProviders()]);
@@ -118,7 +120,7 @@ export default function ProfilesPage() {
         setNotice("No models returned — check base URL / API key, or type a model id.");
         setCustomModel(true);
       } else {
-        setNotice(`Loaded ${data.models.length} models from the proxy.`);
+        setNotice(`Loaded ${data.models.length} models from ${opts.providerName}.`);
         if (selected && !data.models.includes(selected)) {
           setCustomModel(true);
           setModel(selected);
@@ -185,7 +187,7 @@ export default function ProfilesPage() {
   }
 
   async function onDelete(profileName: string) {
-    if (!window.confirm(`Delete LLM profile “${profileName}”?`)) return;
+    setPendingDelete(null);
     setBusy(true);
     setError("");
     try {
@@ -261,7 +263,7 @@ export default function ProfilesPage() {
                     type="button"
                     className="btn-ghost px-2 py-1 text-xs text-red-300"
                     disabled={busy}
-                    onClick={() => void onDelete(profile.name)}
+                    onClick={() => setPendingDelete(profile.name)}
                   >
                     Delete
                   </button>
@@ -342,7 +344,12 @@ export default function ProfilesPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs text-slate-400">API key</label>
+              <label className="mb-1 block text-xs text-slate-400">
+                API key
+                {profiles.find((item) => item.name === name)?.has_api_key && (
+                  <span className="ml-2 text-emerald-300/80">saved</span>
+                )}
+              </label>
               <input
                 className="input-forge font-mono text-xs"
                 type="password"
@@ -475,6 +482,18 @@ export default function ProfilesPage() {
           </form>
         </div>
       </main>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete this profile?"
+        description={`LLM profile “${pendingDelete}” and its saved API key will be removed.`}
+        confirmLabel="Delete profile"
+        busy={busy}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) void onDelete(pendingDelete);
+        }}
+      />
     </div>
   );
 }

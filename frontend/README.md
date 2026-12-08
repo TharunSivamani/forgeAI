@@ -24,4 +24,4 @@ Open http://localhost:3000
 - Token stats per session / user, and per reply
 - Live tool calls with diffs; retry and copy
 - Ctrl+K search chats, Esc stop, ↑ recall last message
-- Soft user switch via `X-Forge-User` (`local` by default)
+- User switcher only when the API runs with `ALLOW_DEV_IDENTITY=true`

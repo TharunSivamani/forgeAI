@@ -82,7 +82,10 @@ async def test_llm_failure_reports_error_and_runs_no_tool(monkeypatch):
         user_id=user_id, session_id=session_id, content="run rm -rf ."
     )
 
-    assert "boom" in result["content"]
+    # The raw error (URLs, response bodies) must not reach history or the UI.
+    assert "boom" not in result["content"]
+    assert "RuntimeError" in result["content"]
+    assert result["messages"][-1]["metadata"]["error"]["type"] == "RuntimeError"
     assert _tool_rows(session_id) == []
 
 

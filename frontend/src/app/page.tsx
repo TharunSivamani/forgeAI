@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Message, ProjectTreeEntry, Session, api } from "@/lib/api";
+import { API_URL, Message, ProjectTreeEntry, Session, api } from "@/lib/api";
 import { ChatTranscript } from "@/components/ChatTranscript";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Composer, PendingAttachment, ProfileOption } from "@/components/chat/Composer";
@@ -10,6 +10,7 @@ import { LiveReply } from "@/components/chat/LiveReply";
 import { ProjectPanel, SessionFiles } from "@/components/chat/ProjectPanel";
 import { Sidebar } from "@/components/chat/Sidebar";
 import { useChatStream } from "@/hooks/useChatStream";
+import { useUserId } from "@/lib/useUserId";
 
 type ConfirmState =
   | { kind: "delete-chat"; sessionId: string; title: string }
@@ -21,8 +22,11 @@ function ChatPageInner() {
   const searchParams = useSearchParams();
   const requestedSession = searchParams.get("session");
 
-  const [userId, setUserId] = useState("local");
-  const [me, setMe] = useState<{ name: string; role: string; stats: Record<string, number> } | null>(null);
+  const [userId, setUserId] = useUserId();
+  const [me, setMe] = useState<Awaited<ReturnType<typeof api.me>> | null>(null);
+  const [unreachable, setUnreachable] = useState(false);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  const [progress, setProgress] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -32,7 +36,7 @@ function ChatPageInner() {
   const [sending, setSending] = useState(false);
   // Until the chat has loaded, a message would land in a new, empty one.
   const [booting, setBooting] = useState(true);
-  const [filesOpen, setFilesOpen] = useState(true);
+  const [filesOpen, setFilesOpen] = useState(false);
   const [projectPathInput, setProjectPathInput] = useState("");
   const [projectRoot, setProjectRoot] = useState<string | null>(null);
   const [projectTree, setProjectTree] = useState<ProjectTreeEntry[]>([]);
@@ -170,8 +174,14 @@ function ChatPageInner() {
     router.replace(`/?session=${sessionId}`, { scroll: false });
   }
 
+  // Open by default only where the panel does not cover the chat.
+  useEffect(() => {
+    setFilesOpen(window.matchMedia("(min-width: 1280px)").matches);
+  }, []);
+
   useEffect(() => {
     setBooting(true);
+    setUnreachable(false);
     void (async () => {
       try {
         const profile = await api.me(userId);
@@ -196,13 +206,15 @@ function ChatPageInner() {
           list[0]?.session_id;
         if (preferred) await loadSession(preferred, userId);
       } catch (err) {
+        // fetch() rejects with TypeError when nothing is listening.
+        if (err instanceof TypeError) setUnreachable(true);
         setError(err instanceof Error ? err.message : "Failed to boot UI");
       } finally {
         setBooting(false);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId]);
+  }, [userId, bootAttempt]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -459,9 +471,11 @@ function ChatPageInner() {
       showLocalMessage(text, attachments);
       await runTurn(id, text, async () => {
         const names: string[] = [];
-        for (const item of attachments) {
+        for (const [index, item] of attachments.entries()) {
+          setProgress(`Uploading ${index + 1} of ${attachments.length}: ${item.file.name}`);
           names.push((await api.upload(id, item.file, userId, { attach: true })).filename);
         }
+        setProgress("");
         return names;
       });
       attachments.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -472,8 +486,21 @@ function ChatPageInner() {
       setPending(attachments);
       if (sessionId) await reloadMessages(sessionId);
     } finally {
+      setProgress("");
       setSending(false);
     }
+  }
+
+  function onExport() {
+    const data = { session: activeSession, exported_at: new Date().toISOString(), messages };
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `forge-chat-${activeId}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
   async function onRetry() {
@@ -497,12 +524,27 @@ function ChatPageInner() {
     }
   }
 
+  if (unreachable) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[#0b0f14] px-6 text-center text-slate-300">
+        <p className="font-display text-2xl">Cannot reach the ForgeAI API</p>
+        <p className="text-sm text-slate-400">
+          Start it with <code>forge webui</code>, or check NEXT_PUBLIC_API_URL ({API_URL}).
+        </p>
+        <button type="button" className="btn-forge" onClick={() => setBootAttempt((n) => n + 1)}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-[#0b0f14] text-slate-100">
       <Sidebar
         sessions={sessions}
         activeId={activeId}
         userId={userId}
+        devIdentity={Boolean(me?.dev_identity)}
         userName={me?.name || "Local"}
         tokens={sessionStats?.total_tokens ?? me?.stats?.total_tokens}
         searchRef={searchRef}
@@ -512,6 +554,7 @@ function ChatPageInner() {
           setConfirm({ kind: "delete-chat", sessionId: session.session_id, title: session.title })
         }
         onClearAll={() => setConfirm({ kind: "clear-all" })}
+        onExport={activeId && messages.length ? onExport : undefined}
         onUserId={setUserId}
       />
 
@@ -557,9 +600,10 @@ function ChatPageInner() {
           </div>
           <button
             type="button"
-            className="btn-ghost hidden h-9 w-9 shrink-0 items-center justify-center p-0 text-base xl:inline-flex"
+            className="btn-ghost inline-flex h-9 w-9 shrink-0 items-center justify-center p-0 text-base"
             onClick={() => setFilesOpen((value) => !value)}
             title={filesOpen ? "Hide project panel" : "Show project panel"}
+            aria-label={filesOpen ? "Hide project panel" : "Show project panel"}
           >
             {filesOpen ? "⟩" : "⟨"}
           </button>
@@ -577,6 +621,7 @@ function ChatPageInner() {
               thinking={stream.thinking}
               content={stream.content}
               tools={stream.tools}
+              offline={stream.offline}
               onStop={() => void onStop()}
             />
           )}
@@ -624,6 +669,7 @@ function ChatPageInner() {
           pending={pending}
           busy={busy}
           loading={booting}
+          progress={progress}
           error={error}
           lastMessage={lastUserMessage}
           profiles={llmProfiles}

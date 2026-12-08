@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import secrets
 
 from fastapi import Header, HTTPException, Request
 
 from app.core.config import settings
+
+SESSION_COOKIE = "forge_session"
+
+
+def session_token(api_key: str) -> str:
+    """Derived from the key, so the cookie never contains the key itself."""
+    return hmac.new(api_key.encode(), b"forge-session", hashlib.sha256).hexdigest()
 
 
 async def require_api_key(
@@ -17,8 +26,13 @@ async def require_api_key(
     expected_key = settings.get_api_key()
     if not expected_key:
         return
-    # EventSource and plain download links cannot set headers, so GET may use ?api_key=.
-    if not x_api_key and request.method == "GET":
-        x_api_key = request.query_params.get("api_key")
-    if not secrets.compare_digest((x_api_key or "").encode(), expected_key.encode()):
-        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
+    if x_api_key and secrets.compare_digest(x_api_key.encode(), expected_key.encode()):
+        return
+    # EventSource, <img> and download links cannot set headers. The cookie is only
+    # accepted for GET, so it cannot be used to change anything.
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if request.method == "GET" and secrets.compare_digest(
+        cookie.encode(), session_token(expected_key).encode()
+    ):
+        return
+    raise HTTPException(status_code=401, detail="Invalid or missing API key.")

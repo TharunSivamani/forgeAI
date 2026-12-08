@@ -28,7 +28,9 @@ export function ProjectPanel({
 }) {
   return (
     <aside
-      className={`hidden h-full shrink-0 flex-col overflow-hidden border-l border-white/10 bg-[#0f141b] transition-[width] duration-200 xl:flex ${open ? "w-72" : "w-10"}`}
+      aria-label="Project files"
+      // Wide screens: a column. Narrower: a drawer over the chat, opened from the header.
+      className={`h-full shrink-0 flex-col overflow-hidden border-l border-white/10 bg-[#0f141b] transition-[width] duration-200 xl:static xl:flex ${open ? "fixed inset-y-0 right-0 z-40 flex w-72 shadow-2xl xl:shadow-none" : "hidden w-10"}`}
     >
       {open ? (
         <>
@@ -49,6 +51,7 @@ export function ProjectPanel({
                 type="button"
                 className="rounded px-2 py-1 text-xs text-slate-400 hover:bg-white/5"
                 onClick={() => onToggle(false)}
+                aria-label="Close project panel"
               >
                 ⟩
               </button>
@@ -114,6 +117,7 @@ export function ProjectPanel({
           className="flex h-full w-full items-start justify-center pt-4 text-xs text-slate-400 hover:bg-white/5"
           onClick={() => onToggle(true)}
           title="Expand project panel"
+          aria-label="Expand project panel"
         >
           ⟨
         </button>

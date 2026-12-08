@@ -1,16 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { UserArtifact, API_URL, withKey, api } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { UserArtifact, API_URL, api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useUserId } from "@/lib/useUserId";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i;
 
 function artifactHref(item: UserArtifact): string {
   if (item.retained || item.url.startsWith("/retained-artifacts/")) {
-    return withKey(`${API_URL}${item.url}`);
+    return `${API_URL}${item.url}`;
   }
   return api.fileUrl(
     item.session_id,
@@ -20,26 +21,31 @@ function artifactHref(item: UserArtifact): string {
 }
 
 export default function ArtifactsPage() {
-  const [userId, setUserId] = useState("local");
+  const [userId, setUserId] = useUserId();
+  const [devIdentity, setDevIdentity] = useState(false);
   const [artifacts, setArtifacts] = useState<UserArtifact[]>([]);
   const [filter, setFilter] = useState<"all" | "upload" | "artifact" | "workspace">("all");
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<UserArtifact | null>(null);
 
-  async function refresh(uid = userId) {
+  const refresh = useCallback(async () => {
     try {
-      const data = await api.artifacts(uid);
+      const data = await api.artifacts(userId);
       setArtifacts(data.artifacts);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load artifacts");
     }
-  }
+  }, [userId]);
 
   useEffect(() => {
-    void refresh(userId);
-  }, [userId]);
+    void refresh();
+    api
+      .me(userId)
+      .then((me) => setDevIdentity(Boolean(me.dev_identity)))
+      .catch(() => undefined);
+  }, [refresh, userId]);
 
   const visible = useMemo(
     () => (filter === "all" ? artifacts : artifacts.filter((item) => item.kind === filter)),
@@ -79,12 +85,16 @@ export default function ArtifactsPage() {
           </Link>
         </div>
         <div className="space-y-2 p-4 text-xs text-slate-400">
-          <label className="mb-1 block">User id</label>
-          <input
-            className="input-forge"
-            value={userId}
-            onChange={(e) => setUserId(e.target.value)}
-          />
+          {devIdentity && (
+            <label className="block">
+              <span className="mb-1 block">User id (development)</span>
+              <input
+                className="input-forge"
+                value={userId}
+                onChange={(e) => setUserId(e.target.value)}
+              />
+            </label>
+          )}
           <p className="pt-2 text-slate-500">
             Clearing chats keeps artifacts here. Uploads and workspace files are removed with their
             chat.

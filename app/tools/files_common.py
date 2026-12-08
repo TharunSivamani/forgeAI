@@ -5,8 +5,12 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import os
+import stat
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+
+from app.core.config import settings
 
 SKIP_DIRS = {
     ".git",
@@ -23,6 +27,44 @@ SKIP_DIRS = {
     "venv",
 }
 MAX_DIFF_CHARS = 4000
+# mkstemp creates private files; new project files should get the usual mode.
+_UMASK = os.umask(0)
+os.umask(_UMASK)
+
+
+def read_exact(path: Path, errors: str = "strict") -> str:
+    """The file's text with its line endings untouched."""
+    return path.read_bytes().decode("utf-8", errors=errors)
+
+
+def match_newlines(text: str, existing: str) -> str:
+    """Give text the same line endings as the existing content."""
+    unix = text.replace("\r\n", "\n")
+    return unix.replace("\n", "\r\n") if "\r\n" in existing else unix
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """
+    Write exactly these characters, replacing the file in one step so a crash
+    cannot leave it half written.
+    """
+    data = text.encode("utf-8")
+    if len(data) > settings.MAX_WRITE_BYTES:
+        raise ValueError(f"Content exceeds the {settings.MAX_WRITE_BYTES} byte write limit.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".forge-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        if mode is not None:
+            os.chmod(temporary, mode)
+        else:
+            os.chmod(temporary, 0o666 & ~_UMASK)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def iter_files(base: Path, root: Path) -> Iterator[tuple[Path, str]]:

@@ -1,9 +1,10 @@
 import time
 
+from app.core.config import settings
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
-from app.tools.files_common import unified_diff
+from app.tools.files_common import match_newlines, read_exact, unified_diff, write_atomic
 from app.tools.workspace_paths import resolve_in_workspace
 
 manifest = ToolManifest(
@@ -40,9 +41,11 @@ class WriteFileTool(BaseTool):
         try:
             target = resolve_in_workspace(path)
             existed = target.is_file()
-            before = target.read_text(encoding="utf-8", errors="replace") if existed else ""
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            too_big = existed and target.stat().st_size > settings.MAX_WRITE_BYTES
+            before = read_exact(target, "replace") if existed and not too_big else ""
+            if before:
+                content = match_newlines(content, before)
+            write_atomic(target, content)
             return ToolResult(
                 success=True,
                 output=f"Wrote {len(content)} characters to {path}",

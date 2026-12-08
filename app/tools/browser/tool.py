@@ -1,3 +1,4 @@
+import asyncio
 import time
 from contextlib import nullcontext
 from urllib.parse import urlsplit
@@ -50,6 +51,18 @@ manifest = ToolManifest(
         "additionalProperties": False,
     },
 )
+
+
+MAX_BROWSERS = 2
+_browser_slots: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _browser_slot() -> asyncio.Semaphore:
+    # One per event loop: a semaphore cannot be shared between loops.
+    loop = asyncio.get_running_loop()
+    if loop not in _browser_slots:
+        _browser_slots[loop] = asyncio.Semaphore(MAX_BROWSERS)
+    return _browser_slots[loop]
 
 
 async def check_url(url: str) -> None:
@@ -124,7 +137,7 @@ class BrowserTool(BaseTool):
             await check_url(url)
             guard = nullcontext() if settings.BROWSER_ALLOW_PRIVATE else GuardProxy()
 
-            async with guard as proxy, async_playwright() as playwright:
+            async with _browser_slot(), guard as proxy, async_playwright() as playwright:
                 browser = await playwright.chromium.launch(headless=True, **_launch_options(proxy))
                 try:
                     page = await browser.new_page()

@@ -8,7 +8,8 @@ Autonomy is not a separate product endpoint: every chat turn asks the LLM what t
 
 - **Safe expression evaluation**: Calculator uses AST-based whitelisting (no `eval()`)
 - **Terminal is not a sandbox**: shell operators are blocked, but allowlisted interpreters (`python`, `node`, `npx`, …) can run any code. Without Docker that code runs on your machine
-- **Network exposure**: Compose publishes on `127.0.0.1` only. Set `API_KEY` (and `NEXT_PUBLIC_API_KEY`) before exposing the API; roles and `X-Forge-User` are not authentication
+- **No logins yet**: every API request acts as the local user, and `API_KEY` is one shared secret. Keep the API and UI on loopback ([docs/LIMITS.md](docs/LIMITS.md))
+- **Code execution**: without Docker, the CLI runs commands on your machine; the API server refuses unless `ALLOW_LOCAL_EXEC=true` ([docs/SANDBOXES.md](docs/SANDBOXES.md))
 - **Sandbox strictness**: `SANDBOX_BACKEND=docker` fails loudly if Docker unavailable
 - **Async-safe context**: Session isolation using `contextvars` for concurrent requests
 - **Secret protection**: API keys typed as `SecretStr` to prevent accidental logging
@@ -53,7 +54,7 @@ forge chat -c    # continue the last chat for this folder
 | Web UI (`forgeai ui`) | Chat, LLM profiles setup, project folder, file tree, uploads, streaming |
 | `forge` / `forgeai` CLI | Same chat loop + profile store; default project = cwd |
 | Tools | Autodiscovered packages under `app/tools/` |
-| Sandbox | `SANDBOX_BACKEND=auto` → Docker if available, else local host env |
+| Sandbox | `SANDBOX_BACKEND=auto` → Docker if available, else local (CLI only by default) |
 
 ### Hermes-style tools
 
@@ -67,9 +68,9 @@ forge chat -c    # continue the last chat for this folder
 
 Chats/prompts/tokens live under `FORGE_HOME`. The **project root** is separate: the folder you open in the UI or launch `forge` from. See [docs/DATA.md](docs/DATA.md) and [docs/SANDBOXES.md](docs/SANDBOXES.md).
 
-### Soft users / RBAC
+### Users and roles
 
-Local users with roles (`owner`/`member`/`viewer`). No cloud auth. Header `X-Forge-User` selects the profile.
+Local users with roles (`owner`/`member`/`viewer`), selected with `forge --user`. The API only honours the `X-Forge-User` header when `ALLOW_DEV_IDENTITY=true`; it is not authentication.
 
 ### Token stats
 

@@ -12,10 +12,15 @@ export function summarizeArgs(args: Record<string, unknown>): string {
   return Object.keys(args).length ? JSON.stringify(args) : "";
 }
 
+const DIFF_PREVIEW_LINES = 20;
+
 export function DiffView({ diff }: { diff: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = diff.split("\n");
+  const hidden = expanded ? 0 : Math.max(0, lines.length - DIFF_PREVIEW_LINES);
   return (
     <pre className="mt-2 max-h-64 overflow-auto rounded-lg border border-white/10 bg-black/30 p-2 font-mono text-[11px] leading-relaxed">
-      {diff.split("\n").map((line, index) => {
+      {lines.slice(0, lines.length - hidden).map((line, index) => {
         const header = line.startsWith("+++") || line.startsWith("---");
         const color = header
           ? "text-slate-500"
@@ -32,6 +37,11 @@ export function DiffView({ diff }: { diff: string }) {
           </div>
         );
       })}
+      {hidden > 0 && (
+        <button type="button" className="mt-1 text-slate-400 underline" onClick={() => setExpanded(true)}>
+          Show {hidden} more lines
+        </button>
+      )}
     </pre>
   );
 }
@@ -64,6 +74,7 @@ export function ToolCard({
         className="flex w-full items-start justify-between gap-3 text-left"
         onClick={() => setOpen((value) => !value)}
         disabled={!detail}
+        aria-expanded={detail ? open : undefined}
       >
         <div className="min-w-0">
           <p className="font-mono text-[12px] font-medium">

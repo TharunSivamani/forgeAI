@@ -204,6 +204,30 @@ class Storage:
             ).fetchall()
         return [self._hydrate_session(dict(row)) for row in rows]
 
+    def search_sessions(self, user_id: str, text: str, *, limit: int = 50) -> list[str]:
+        text = text.strip()[:200]
+        if not text:
+            return []
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.session_id FROM sessions s
+                WHERE s.user_id = ? AND (
+                    s.title LIKE ? ESCAPE '\\' OR EXISTS (
+                        SELECT 1 FROM messages m
+                        WHERE m.session_id = s.session_id
+                          AND m.role IN ('user', 'assistant')
+                          AND m.content LIKE ? ESCAPE '\\'
+                    )
+                )
+                ORDER BY s.updated_at DESC LIMIT ?
+                """,
+                (user_id, pattern, pattern, limit),
+            ).fetchall()
+        return [row["session_id"] for row in rows]
+
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(

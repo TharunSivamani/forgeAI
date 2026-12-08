@@ -1,9 +1,10 @@
 import time
 
+from app.core.config import settings
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
-from app.tools.files_common import unified_diff
+from app.tools.files_common import match_newlines, read_exact, unified_diff, write_atomic
 from app.tools.workspace_paths import resolve_in_workspace
 
 manifest = ToolManifest(
@@ -56,7 +57,12 @@ class PatchTool(BaseTool):
             target = resolve_in_workspace(path)
             if not target.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
-            text = target.read_text(encoding="utf-8")
+            if target.stat().st_size > settings.MAX_WRITE_BYTES:
+                raise ValueError("File is too large to patch.")
+            text = read_exact(target)
+            # The model writes "\n"; match the file's own line endings.
+            old_string = match_newlines(old_string, text)
+            new_string = match_newlines(new_string, text)
             if old_string not in text:
                 raise ValueError("old_string not found in file.")
             count = text.count(old_string)
@@ -69,7 +75,7 @@ class PatchTool(BaseTool):
                 if replace_all
                 else text.replace(old_string, new_string, 1)
             )
-            target.write_text(updated, encoding="utf-8")
+            write_atomic(target, updated)
             return ToolResult(
                 success=True,
                 output=f"Patched {path} ({count if replace_all else 1} replacement(s))",

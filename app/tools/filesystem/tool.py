@@ -3,7 +3,10 @@ import time
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
 from app.tools.base import BaseTool
+from app.tools.files_common import match_newlines, read_exact, write_atomic
 from app.tools.filesystem.paths import get_workspace_root, resolve_workspace_path
+
+MAX_READ_BYTES = 1_000_000
 
 manifest = ToolManifest(
     name="filesystem",
@@ -92,6 +95,8 @@ class FilesystemTool(BaseTool):
                 if not target.is_file():
                     raise FileNotFoundError(f"File not found: {path}")
 
+                if target.stat().st_size > MAX_READ_BYTES:
+                    raise ValueError("File is too large; use read_file with offset and limit.")
                 text = target.read_text(encoding="utf-8")
 
                 return ToolResult(
@@ -106,8 +111,9 @@ class FilesystemTool(BaseTool):
                     raise ValueError("Content is required for write action.")
 
                 target = resolve_workspace_path(path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                if target.is_file():
+                    content = match_newlines(content, read_exact(target, "replace"))
+                write_atomic(target, content)
 
                 return ToolResult(
                     success=True,

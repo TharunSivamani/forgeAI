@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.api.deps import resolve_user_id
+from app.core.config import settings
 from app.runtime.permissions import ROLE_PERMISSIONS
 from app.storage.db import storage
 
@@ -34,7 +35,7 @@ def list_users():
 def users_me(user_id: str = Depends(resolve_user_id)):
     user = storage.get_user(user_id) or storage.ensure_default_user()
     stats = storage.user_stats(user["user_id"])
-    return {**user, "stats": stats}
+    return {**user, "stats": stats, "dev_identity": settings.ALLOW_DEV_IDENTITY}
 
 
 @router.get("/stats/me")
