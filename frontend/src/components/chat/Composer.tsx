@@ -1,7 +1,6 @@
 "use client";
 
-import Link from "next/link";
-import { FormEvent, useRef } from "react";
+import { FormEvent, ReactNode, useEffect, useRef } from "react";
 
 export type PendingAttachment = {
   id: string;
@@ -9,12 +8,7 @@ export type PendingAttachment = {
   previewUrl: string;
 };
 
-export type ProfileOption = {
-  name: string;
-  provider: string;
-  model?: string | null;
-  base_url?: string | null;
-};
+const MAX_TEXTAREA_PX = 200;
 
 const MAX_IMAGES = 2;
 // Matches the server's default MAX_UPLOAD_BYTES.
@@ -28,17 +22,13 @@ export function Composer({
   progress,
   error,
   lastMessage,
-  profiles,
-  activeProfile,
-  activeModel,
-  models,
+  modelControl,
+  contextMeter,
   onInput,
   onPending,
   onError,
   onSend,
   onStop,
-  onSwitchProfile,
-  onSwitchModel,
 }: {
   input: string;
   pending: PendingAttachment[];
@@ -48,20 +38,27 @@ export function Composer({
   error: string;
   /** Recalled with the up arrow when the box is empty. */
   lastMessage: string;
-  profiles: ProfileOption[];
-  activeProfile: string | null;
-  activeModel: string;
-  models: string[];
+  /** The model chip, shown on the bottom row of the box. */
+  modelControl: ReactNode;
+  /** How full the context window is. */
+  contextMeter: ReactNode;
   onInput: (value: string) => void;
   onPending: (next: PendingAttachment[]) => void;
   onError: (message: string) => void;
   onSend: () => void;
   onStop: () => void;
-  onSwitchProfile: (name: string) => void;
-  onSwitchModel: (model: string) => void;
 }) {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const modelOptions = models.length ? models : activeModel ? [activeModel] : [];
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const canSend = Boolean(input.trim() || pending.length) && !busy && !loading;
+
+  // Grow with the text, up to a limit, then scroll.
+  useEffect(() => {
+    const box = textRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, MAX_TEXTAREA_PX)}px`;
+  }, [input]);
 
   function addAttachments(fileList: FileList | null) {
     if (!fileList?.length) return;
@@ -139,55 +136,40 @@ export function Composer({
           ))}
         </div>
       )}
-      <div className="mx-auto max-w-3xl space-y-2">
-        <div className="flex flex-wrap items-center gap-2">
-          {profiles.length > 0 ? (
-            <>
-              <select
-                className="input-forge max-w-[11rem] font-mono text-xs"
-                value={activeProfile || ""}
-                disabled={busy}
-                onChange={(event) => onSwitchProfile(event.target.value)}
-                title="LLM profile"
-              >
-                {profiles.map((item) => (
-                  <option key={item.name} value={item.name}>
-                    {item.name} · {item.provider}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="input-forge min-w-0 flex-1 font-mono text-xs"
-                value={activeModel}
-                disabled={busy || !models.length}
-                onChange={(event) => onSwitchModel(event.target.value)}
-                title="Model for the next reply"
-              >
-                {modelOptions.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </>
-          ) : (
-            <p className="text-[11px] text-slate-500">
-              No profile yet.{" "}
-              <Link href="/profiles" className="text-orange-300 hover:text-orange-200">
-                Set one up
-              </Link>
-            </p>
-          )}
-        </div>
-        <div className="flex items-end gap-2">
+      <div className="mx-auto max-w-3xl rounded-2xl border border-white/10 bg-white/[0.03] px-3 pb-2 pt-3 focus-within:border-white/25">
+        <textarea
+          ref={textRef}
+          rows={1}
+          className="block max-h-[200px] w-full resize-none bg-transparent px-1 text-sm text-slate-100 outline-none placeholder:text-slate-500 disabled:opacity-60"
+          value={input}
+          onChange={(event) => onInput(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowUp" && !input && lastMessage) {
+              event.preventDefault();
+              onInput(lastMessage);
+            } else if (
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              if (canSend) onSend();
+            }
+          }}
+          placeholder="Message ForgeAI…   Enter to send, Shift+Enter for a new line"
+          aria-label="Message"
+          disabled={busy || loading}
+        />
+        <div className="mt-2 flex items-center gap-2">
           <button
             type="button"
-            className="btn-ghost"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-lg text-slate-400 transition hover:bg-white/10 hover:text-slate-100 disabled:opacity-50"
             onClick={() => fileRef.current?.click()}
             disabled={busy}
-            title="Up to 2 images per prompt"
+            title="Attach files (up to 2 images per prompt)"
+            aria-label="Attach files"
           >
-            Attach
+            +
           </button>
           <input
             ref={fileRef}
@@ -200,27 +182,16 @@ export function Composer({
               event.target.value = "";
             }}
           />
-          <input
-            className="input-forge"
-            value={input}
-            onChange={(event) => onInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowUp" && !input && lastMessage) {
-                event.preventDefault();
-                onInput(lastMessage);
-              }
-            }}
-            placeholder="Message ForgeAI…  (↑ recalls your last message)"
-            aria-label="Message"
-            disabled={busy || loading}
-          />
+          {modelControl}
+          <span className="flex-1" />
+          {contextMeter}
           {busy ? (
             <button className="btn-stop" type="button" onClick={onStop} title="Esc">
               <span className="inline-block h-2.5 w-2.5 rounded-[2px] bg-red-300" />
               Stop
             </button>
           ) : (
-            <button className="btn-forge" type="submit" disabled={!input.trim() && !pending.length}>
+            <button className="btn-forge" type="submit" disabled={!canSend}>
               Send
             </button>
           )}

@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { PendingApproval, addApproval, parseApproval, removeApproval } from "@/lib/approvals";
 
 export type LiveTool = {
   id: string;
@@ -27,6 +28,8 @@ export function useChatStream(userId: string, handlers: Handlers) {
   const [content, setContent] = useState("");
   const [tools, setTools] = useState<LiveTool[]>([]);
   const [offline, setOffline] = useState(false);
+  // Tool calls waiting for the user to allow or deny them.
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
 
@@ -34,6 +37,7 @@ export function useChatStream(userId: string, handlers: Handlers) {
     setThinking("");
     setContent("");
     setTools([]);
+    setApprovals([]);
     setOffline(false);
   }
 
@@ -73,6 +77,13 @@ export function useChatStream(userId: string, handlers: Handlers) {
     if (type === "AssistantThinking") setThinking(text("thinking"));
     if (type === "AssistantMessage") setContent(text("content"));
     if (type === "SessionTitle") handlers.onTitle(sessionId, text("title"));
+    if (type === "ToolApprovalRequested") {
+      const approval = parseApproval(payload);
+      if (approval) setApprovals((prev) => addApproval(prev, approval));
+    }
+    if (type === "ToolApprovalResolved") {
+      setApprovals((prev) => removeApproval(prev, text("call_id")));
+    }
     if (type === "ToolStarted") {
       setTools((prev) => [
         ...prev,
@@ -146,5 +157,9 @@ export function useChatStream(userId: string, handlers: Handlers) {
     sourceRef.current?.close();
   }
 
-  return { runningId, thinking, content, tools, offline, run, stop };
+  function answered(callId: string) {
+    setApprovals((prev) => removeApproval(prev, callId));
+  }
+
+  return { runningId, thinking, content, tools, offline, approvals, answered, run, stop };
 }

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import replace
 from typing import Any
 
 from app.agents.errors import ChatCancelled
@@ -56,13 +57,18 @@ class LLMRouter:
                 continue
             if name == "anthropic" and not settings.get_anthropic_api_key():
                 continue
+            if name == "azure" and not settings.get_azure_api_key():
+                continue
             usable.append(name)
         return usable or [primary]
 
-    async def complete(self, prompt: str, system: str | None = None) -> str:
+    async def complete(
+        self, prompt: str, system: str | None = None, *, model: str | None = None
+    ) -> str:
         response = await self.chat(
             [{"role": "user", "content": prompt}],
             system=system,
+            model=model,
         )
         return response.content or ""
 
@@ -73,10 +79,14 @@ class LLMRouter:
         tools: list[dict[str, Any]] | None = None,
         system: str | None = None,
         on_delta: DeltaCallback | None = None,
+        model: str | None = None,
     ) -> LLMResponse:
+        """`model` overrides the profile's model for this call (a per-chat choice)."""
         errors: list[str] = []
         last_error: Exception | None = None
         resolved = resolve_llm_config(self.profile)
+        if model:
+            resolved = replace(resolved, model=model)
         for provider_name in self._providers():
             try:
                 await event_bus.publish(
@@ -102,6 +112,8 @@ class LLMRouter:
                         fallback_key = settings.get_openai_api_key()
                     elif provider_name == "anthropic":
                         fallback_key = settings.get_anthropic_api_key()
+                    elif provider_name == "azure":
+                        fallback_key = settings.get_azure_api_key()
                     if provider_name in {"vllm", "openai_compatible", "litellm"}:
                         fallback_key = fallback_key or "EMPTY"
 

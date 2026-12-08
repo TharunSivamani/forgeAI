@@ -103,6 +103,9 @@ class Storage:
             cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()}
             if "project_root" not in cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN project_root TEXT")
+            if "model_override" not in cols:
+                # Set when the user picks a model for this one chat; NULL = use the profile's.
+                conn.execute("ALTER TABLE sessions ADD COLUMN model_override TEXT")
 
     def ensure_default_user(self) -> dict[str, Any]:
         user = self.get_user(settings.DEFAULT_USER_ID)
@@ -247,6 +250,21 @@ class Storage:
         if meta.get("project_root"):
             session["project_root"] = meta["project_root"]
         return session
+
+    def set_session_model(self, session_id: str, user_id: str, model: str | None) -> dict[str, Any]:
+        """Pin this chat to a model (or None to follow the profile again)."""
+        session = self.get_session(session_id)
+        if not session or session["user_id"] != user_id:
+            raise KeyError(f"Session '{session_id}' not found for user.")
+        value = (model or "").strip() or None
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET model_override = ? WHERE session_id = ? AND user_id = ?",
+                (value, session_id, user_id),
+            )
+        updated = self.get_session(session_id)
+        assert updated is not None
+        return updated
 
     def set_project_root(
         self, session_id: str, user_id: str, project_root: str | None
@@ -743,8 +761,17 @@ class Storage:
                 "SELECT COUNT(*) AS c FROM messages WHERE session_id = ?",
                 (session_id,),
             ).fetchone()["c"]
+            # The latest call's prompt + reply is what the context window holds now.
+            latest = conn.execute(
+                """
+                SELECT prompt_tokens + completion_tokens AS n FROM token_usage
+                WHERE session_id = ? ORDER BY id DESC LIMIT 1
+                """,
+                (session_id,),
+            ).fetchone()
         return {
             "session_id": session_id,
+            "context_tokens": latest["n"] if latest else 0,
             "prompt_tokens": row["prompt_tokens"],
             "completion_tokens": row["completion_tokens"],
             "total_tokens": row["total_tokens"],

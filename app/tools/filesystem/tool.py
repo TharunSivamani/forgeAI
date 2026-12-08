@@ -1,9 +1,10 @@
 import time
 
+from app.core.config import settings
 from app.schemas.tool_manifest import ToolManifest
 from app.schemas.tool_result import ToolResult
-from app.tools.base import BaseTool
-from app.tools.files_common import match_newlines, read_exact, write_atomic
+from app.tools.base import ApprovalRequest, BaseTool
+from app.tools.files_common import match_newlines, read_exact, unified_diff, write_atomic
 from app.tools.filesystem.paths import get_workspace_root, resolve_workspace_path
 
 MAX_READ_BYTES = 1_000_000
@@ -53,6 +54,26 @@ manifest = ToolManifest(
 
 class FilesystemTool(BaseTool):
     manifest = manifest
+
+    def needs_approval(
+        self, action: str, path: str = ".", content: str | None = None
+    ) -> ApprovalRequest | None:
+        # Listing and reading change nothing; a write without content fails in execute.
+        if action.lower().strip() != "write" or content is None:
+            return None
+        target = resolve_workspace_path(path)
+        existed = target.is_file()
+        if existed and target.stat().st_size > settings.MAX_WRITE_BYTES:
+            return ApprovalRequest(reason=f"Overwrite {path} (large file, no diff shown)")
+        before = read_exact(target, "replace") if existed else ""
+        if before:
+            content = match_newlines(content, before)
+        if existed and before == content:
+            return None
+        return ApprovalRequest(
+            reason=f"{'Overwrite' if existed else 'Create'} {path}",
+            preview=unified_diff(before, content, path),
+        )
 
     async def execute(
         self,

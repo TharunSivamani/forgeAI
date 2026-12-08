@@ -11,6 +11,7 @@ const PROVIDER_HINTS: Record<string, string> = {
   anthropic: "Anthropic Messages API — type the model id",
   vllm: "OpenAI-compatible vLLM server",
   openai_compatible: "Any OpenAI-compatible /v1 endpoint (OpenRouter, local gateways, …)",
+  azure: "Azure OpenAI-compatible endpoint — set base URL, API key; model = deployment name",
   litellm: "LiteLLM proxy — set base URL to http://host:4000/v1 and fetch the model list",
 };
 
@@ -202,7 +203,7 @@ export default function ProfilesPage() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0b0f14] text-slate-100">
+    <div className="fixed inset-0 flex overflow-hidden bg-[#0b0f14] text-slate-100">
       <aside className="flex w-72 shrink-0 flex-col border-r border-white/10 bg-[#0f141b]">
         <div className="border-b border-white/10 p-4">
           <p className="font-display text-2xl text-orange-300">ForgeAI</p>

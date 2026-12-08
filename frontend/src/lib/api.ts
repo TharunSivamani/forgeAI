@@ -1,3 +1,6 @@
+import type { PendingApproval } from "@/lib/approvals";
+import type { ModelCatalog } from "@/lib/models";
+
 const API_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
   "http://127.0.0.1:8000";
@@ -90,6 +93,8 @@ export type Session = {
   user_id: string;
   title: string;
   model?: string;
+  /** Set when this chat was pinned to a model; null/absent follows the profile. */
+  model_override?: string | null;
   project_root?: string | null;
   updated_at?: string;
   created_at?: string;
@@ -156,6 +161,34 @@ export const api = {
       { method: "DELETE" },
       userId,
     ),
+  updateSession: (
+    sessionId: string,
+    body: { title?: string; model?: string | null },
+    userId?: string,
+  ) =>
+    request<{ session_id: string; title: string; model_override: string | null }>(
+      `/sessions/${sessionId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      userId,
+    ),
+  decideApproval: (
+    sessionId: string,
+    callId: string,
+    body: { allow: boolean; scope?: "once" | "chat"; feedback?: string },
+    userId?: string,
+  ) =>
+    request<{ resolved: boolean; call_id: string }>(
+      `/sessions/${sessionId}/approvals/${encodeURIComponent(callId)}`,
+      { method: "POST", body: JSON.stringify(body) },
+      userId,
+    ),
+  pendingApprovals: (sessionId: string, userId?: string) =>
+    request<{ approvals: PendingApproval[] }>(
+      `/sessions/${sessionId}/approvals`,
+      undefined,
+      userId,
+    ),
+  systemDefaults: () => request<{ project_root: string | null }>("/system/defaults"),
   setProject: (sessionId: string, path: string, userId?: string) =>
     request<Session>(
       `/sessions/${sessionId}/project`,
@@ -168,6 +201,8 @@ export const api = {
       project_root: string;
       path: string;
       entries: ProjectTreeEntry[];
+      /** True when the folder had more entries than one listing returns. */
+      truncated?: boolean;
     }>(
       `/sessions/${sessionId}/project/tree?path=${encodeURIComponent(path)}&depth=${depth}`,
       undefined,
@@ -354,6 +389,14 @@ export const api = {
       `/llm/profiles/${encodeURIComponent(name)}`,
       { method: "DELETE" },
     ),
+  /** Cached, annotated model list; `refresh` re-fetches from the provider now. */
+  models: (options?: { profile?: string | null; refresh?: boolean }) => {
+    const query = new URLSearchParams();
+    if (options?.profile) query.set("profile", options.profile);
+    if (options?.refresh) query.set("refresh", "true");
+    const suffix = query.toString() ? `?${query}` : "";
+    return request<ModelCatalog>(`/llm/models${suffix}`);
+  },
   llmModels: (body: {
     provider: string;
     base_url?: string | null;

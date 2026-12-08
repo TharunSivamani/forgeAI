@@ -172,7 +172,8 @@ def print_welcome_panel(
     left_w = inner - right_w - 1  # 1 for vertical divider
 
     title = f" ForgeAI v{ver} "
-    top_fill = max(0, inner - len(title))
+    # tl + h + title + fill + tr must equal the width of the side rows (inner + 2).
+    top_fill = max(0, inner - len(title) - 1)
     top = f"{b['tl']}{b['h']}{title}{b['h'] * top_fill}{b['tr']}"
     print()
     print(accent(top))
@@ -216,7 +217,7 @@ def print_welcome_panel(
     recent_header = dim("Shortcuts")
     recent = [
         f"{dim('esc')}  stop reply",
-        f"{dim('^C')}   new chat",
+        f"{dim('/new')} new chat",
         f"{dim('^C')}   x2 exit",
     ]
 

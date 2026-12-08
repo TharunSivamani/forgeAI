@@ -12,7 +12,7 @@ import httpx
 from app.core.config import settings
 from app.storage.paths import paths
 
-PROVIDERS = ("ollama", "openai", "anthropic", "vllm", "openai_compatible", "litellm")
+PROVIDERS = ("ollama", "openai", "anthropic", "vllm", "openai_compatible", "litellm", "azure")
 
 # Thread/process override for one CLI run (`forge chat --profile X`).
 _override_profile: str | None = None
@@ -267,6 +267,8 @@ def default_base_url(provider: str) -> str | None:
         return settings.VLLM_BASE_URL.rstrip("/")
     if provider == "anthropic":
         return "https://api.anthropic.com"
+    if provider == "azure":
+        return settings.AZURE_API_BASE.rstrip("/") if settings.AZURE_API_BASE else None
     if provider in {"openai_compatible", "litellm"}:
         return "http://127.0.0.1:4000/v1"
     return None
@@ -277,6 +279,130 @@ def _openai_models_url(base_url: str) -> str:
     if base.endswith("/v1"):
         return f"{base}/models"
     return f"{base}/v1/models"
+
+
+async def _get_models_response(
+    client: httpx.AsyncClient, provider: str, base: str, api_key: str | None
+) -> httpx.Response:
+    """GET the OpenAI-style model list (Azure uses its own path and header)."""
+    if provider == "azure":
+        return await client.get(
+            f"{base}/openai/models",
+            headers={"api-key": api_key} if api_key else {},
+            params={"api-version": settings.AZURE_API_VERSION},
+        )
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    return await client.get(_openai_models_url(base), headers=headers)
+
+
+def _positive_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def context_window_from_item(item: dict[str, Any]) -> int | None:
+    """Context size from a model-list entry, if the provider reports one.
+
+    Gateways differ: Azure-style catalogs use `limits`, vLLM `max_model_len`,
+    OpenRouter-style lists `context_length`. Plain OpenAI reports nothing.
+    """
+    limits = item.get("limits")
+    if isinstance(limits, dict):
+        for key in ("max_total_tokens", "max_prompt_tokens"):
+            if found := _positive_int(limits.get(key)):
+                return found
+    for key in ("context_length", "context_window", "max_model_len", "max_context_length"):
+        if found := _positive_int(item.get(key)):
+            return found
+    return None
+
+
+async def fetch_model_items(
+    *,
+    provider: str,
+    base_url: str | None,
+    api_key: str | None = None,
+    timeout: float = 20.0,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The provider's raw model-list entries, each with at least an `id`.
+
+    Returns (items, error); error is None on success.
+    """
+    provider = provider.lower().strip()
+    base = (base_url or default_base_url(provider) or "").rstrip("/")
+    if not base:
+        return [], "Base URL is required to fetch models."
+    if provider == "anthropic":
+        return [], "Anthropic does not expose a public model list endpoint here."
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+            if provider == "ollama":
+                response = await client.get(f"{base}/api/tags")
+                response.raise_for_status()
+                names = {
+                    m.get("name") or m.get("model")
+                    for m in response.json().get("models") or []
+                    if isinstance(m, dict)
+                }
+                return [{"id": name} for name in sorted(names - {None}, key=str.lower)], None
+            response = await _get_models_response(client, provider, base, api_key)
+            response.raise_for_status()
+            items = [
+                item
+                for item in response.json().get("data") or []
+                if isinstance(item, dict) and item.get("id")
+            ]
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:240] if exc.response is not None else str(exc)
+        return [], f"HTTP {exc.response.status_code if exc.response else '?'}: {detail}"
+    except Exception as exc:  # noqa: BLE001
+        return [], str(exc) or type(exc).__name__
+    if not items:
+        return [], "Endpoint returned an empty model list."
+    return items, None
+
+
+async def fetch_model_info(
+    *,
+    provider: str,
+    base_url: str | None,
+    api_key: str | None = None,
+    model: str | None = None,
+) -> tuple[list[str], int | None]:
+    """Model ids plus the context window of `model` when the provider reports it."""
+    provider = provider.lower().strip()
+    base = (base_url or default_base_url(provider) or "").rstrip("/")
+    if not base or provider == "anthropic":
+        return [], None
+    wanted = (model or "").removeprefix("azure/")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+            if provider == "ollama":
+                tags = (await client.get(f"{base}/api/tags")).json()
+                names = sorted(
+                    {m.get("name") or m.get("model") for m in tags.get("models") or []} - {None},
+                    key=str.lower,
+                )
+                if not wanted:
+                    return names, None
+                shown = await client.post(f"{base}/api/show", json={"model": wanted})
+                info = shown.json().get("model_info") or {}
+                window = next(
+                    (
+                        v
+                        for k, v in info.items()
+                        if k.endswith(".context_length") and _positive_int(v)
+                    ),
+                    None,
+                )
+                return names, window
+            response = await _get_models_response(client, provider, base, api_key)
+            response.raise_for_status()
+            items = [i for i in response.json().get("data") or [] if isinstance(i, dict)]
+    except Exception:  # noqa: BLE001
+        return [], None
+    names = sorted({i["id"] for i in items if i.get("id")}, key=str.lower)
+    match = next((i for i in items if i.get("id") == wanted), None)
+    return names, context_window_from_item(match) if match else None
 
 
 async def fetch_models(
@@ -329,10 +455,7 @@ async def fetch_models_detailed(
                     "Anthropic does not expose a public model list endpoint here — type the model id.",
                 )
 
-            headers = {}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            response = await client.get(_openai_models_url(base), headers=headers)
+            response = await _get_models_response(client, provider, base, api_key)
             response.raise_for_status()
             data = response.json()
             models = [
@@ -351,6 +474,20 @@ async def fetch_models_detailed(
         return [], str(exc)
 
 
+def env_api_key(provider: str, base_url: str | None) -> str | None:
+    """The environment key for a provider, only when `base_url` is that provider's own server."""
+    provider = provider.lower()
+    if provider == "anthropic":
+        return settings.get_anthropic_api_key()
+    if not same_destination(base_url, default_base_url(provider)):
+        return None
+    if provider == "openai":
+        return settings.get_openai_api_key()
+    if provider == "azure":
+        return settings.get_azure_api_key()
+    return None
+
+
 def resolve_llm_config(profile_name: str | None = None) -> ResolvedLLMConfig:
     """
     Precedence: explicit/override profile → active profile → env/settings defaults.
@@ -367,6 +504,8 @@ def resolve_llm_config(profile_name: str | None = None) -> ResolvedLLMConfig:
             api_key = settings.get_openai_api_key()
         if provider == "anthropic" and not api_key:
             api_key = settings.get_anthropic_api_key()  # the endpoint is fixed
+        if provider == "azure" and not api_key and trusted:
+            api_key = settings.get_azure_api_key()
         if provider in {"vllm", "openai_compatible", "litellm"} and not api_key:
             api_key = (settings.get_openai_api_key() if trusted else None) or "EMPTY"
         model = profile.model or settings.MODEL_NAME
@@ -388,6 +527,8 @@ def resolve_llm_config(profile_name: str | None = None) -> ResolvedLLMConfig:
         api_key = settings.get_anthropic_api_key()
     elif provider == "vllm":
         api_key = settings.get_openai_api_key() or "EMPTY"
+    elif provider == "azure":
+        api_key = settings.get_azure_api_key()
     return ResolvedLLMConfig(
         provider=provider,
         model=settings.MODEL_NAME,

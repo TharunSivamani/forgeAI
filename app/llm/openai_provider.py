@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from openai import AsyncOpenAI
+from openai import AsyncAzureOpenAI, AsyncOpenAI
 
 from app.core.config import settings
 from app.llm.base import BaseLLM, DeltaCallback, LLMResponse, StreamDelta
@@ -194,3 +194,35 @@ class OpenAIProvider(BaseLLM):
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
+
+
+class AzureOpenAIProvider(OpenAIProvider):
+    """Azure OpenAI-compatible endpoint; the model is the deployment name."""
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+    ):
+        super().__init__(
+            api_key=api_key or settings.get_azure_api_key(),
+            model=model,
+            base_url=base_url or settings.AZURE_API_BASE,
+        )
+        # Accept LiteLLM-style "azure/<deployment>" names.
+        self.model = self.model.removeprefix("azure/")
+
+    @property
+    def client(self) -> AsyncOpenAI:
+        if self._client is None:
+            if not self.api_key or not self.base_url:
+                raise ValueError("AZURE_API_KEY and AZURE_API_BASE are required for Azure.")
+            self._client = AsyncAzureOpenAI(
+                api_key=self.api_key,
+                azure_endpoint=self.base_url,
+                api_version=settings.AZURE_API_VERSION,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+                max_retries=0,  # retried in app.llm.retry
+            )
+        return self._client

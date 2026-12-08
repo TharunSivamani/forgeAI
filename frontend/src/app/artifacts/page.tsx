@@ -75,7 +75,7 @@ export default function ArtifactsPage() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#0b0f14] text-slate-100">
+    <div className="fixed inset-0 flex overflow-hidden bg-[#0b0f14] text-slate-100">
       <aside className="flex w-72 shrink-0 flex-col border-r border-white/10 bg-[#0f141b]">
         <div className="border-b border-white/10 p-4">
           <p className="font-display text-2xl text-orange-300">ForgeAI</p>

@@ -66,6 +66,7 @@ def _build_app(
     choices: Sequence[Choice],
     *,
     current: str | None = None,
+    erase_when_done: bool = False,
 ):
     from prompt_toolkit.application import Application
     from prompt_toolkit.key_binding import KeyBindings
@@ -199,6 +200,7 @@ def _build_app(
         style=style,
         full_screen=False,
         mouse_support=False,
+        erase_when_done=erase_when_done,
     )
     return app, state
 
@@ -208,6 +210,7 @@ async def select_option(
     choices: Sequence[Choice],
     *,
     current: str | None = None,
+    erase_when_done: bool = False,
 ) -> str | None:
     """
     Inline interactive select. Safe to await inside forgeai chat's asyncio loop.
@@ -218,7 +221,7 @@ async def select_option(
         return _fallback_select(title, choices, current=current)
 
     try:
-        app, state = _build_app(title, choices, current=current)
+        app, state = _build_app(title, choices, current=current, erase_when_done=erase_when_done)
     except ImportError:
         return _fallback_select(title, choices, current=current)
 

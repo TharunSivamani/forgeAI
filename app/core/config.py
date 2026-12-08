@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     # API Keys - typed as SecretStr to prevent accidental logging
     OPENAI_API_KEY: SecretStr | None = None
     ANTHROPIC_API_KEY: SecretStr | None = None
+    AZURE_API_KEY: SecretStr | None = None  # Azure OpenAI
     API_KEY: SecretStr | None = None  # Server API key for auth
 
     MODEL_NAME: str = "qwen3-vl:2b-thinking"
@@ -59,12 +60,21 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = 2
     # Output cap per reply (Anthropic requires one).
     LLM_MAX_TOKENS: int = 8192
+    # How long a fetched model list is served before a background refresh.
+    MODEL_LIST_TTL_SECONDS: int = 600
+    # Fetch the active profile's model list when the API server starts.
+    MODEL_LIST_WARMUP: bool = True
+    # Context window shown in the CLI when the provider does not report one.
+    LLM_CONTEXT_WINDOW: int | None = None
     # USD per million tokens. Cost is only shown when both are set.
     LLM_PRICE_INPUT_PER_MTOK: float | None = None
     LLM_PRICE_OUTPUT_PER_MTOK: float | None = None
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_THINK: bool = True
     VLLM_BASE_URL: str = "http://localhost:8001/v1"
+    # Azure OpenAI-compatible endpoint.
+    AZURE_API_BASE: str | None = None
+    AZURE_API_VERSION: str = "2024-02-01"
 
     SANDBOX_BACKEND: Literal["auto", "local", "docker"] = "auto"
     # May terminal/python run on this machine without Docker?
@@ -83,6 +93,8 @@ class Settings(BaseSettings):
 
     # Optional default project when CLI/API omit an explicit path (empty = none).
     DEFAULT_PROJECT_ROOT: str | None = None
+    # Folder `forgeai ui` was started from; new web chats open there (this machine only).
+    LAUNCH_DIR: str | None = None
 
     MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     MAX_WRITE_BYTES: int = 5 * 1024 * 1024  # largest file a tool may write
@@ -91,8 +103,17 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     AGENT_MAX_STEPS: int = 12
+    # ask: pause for the user before a tool changes files. auto: never ask. deny: never allow.
+    APPROVAL_MODE: Literal["ask", "auto", "deny"] = "ask"
+    # How long a waiting approval lasts before it counts as declined.
+    APPROVAL_TIMEOUT_SECONDS: int = 300
     # Approximate history budget; the oldest turns are left out beyond it.
     MAX_HISTORY_TOKENS: int = 60_000
+
+    @field_validator("APPROVAL_MODE", mode="before")
+    @classmethod
+    def _normalize_approval_mode(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("SANDBOX_BACKEND", mode="before")
     @classmethod
@@ -111,6 +132,10 @@ class Settings(BaseSettings):
     def get_anthropic_api_key(self) -> str | None:
         """Get Anthropic API key value, or None if not set."""
         return self.ANTHROPIC_API_KEY.get_secret_value() if self.ANTHROPIC_API_KEY else None
+
+    def get_azure_api_key(self) -> str | None:
+        """Get Azure API key value, or None if not set."""
+        return self.AZURE_API_KEY.get_secret_value() if self.AZURE_API_KEY else None
 
     def get_api_key(self) -> str | None:
         """Get server API key value, or None if not set."""

@@ -1,9 +1,11 @@
 "use client";
 
 import { ThinkingBlock } from "@/components/ChatTranscript";
+import { ApprovalAnswer, ApprovalCard } from "@/components/chat/ApprovalCard";
 import { CopyButton, MarkdownBody } from "@/components/MarkdownBody";
 import { ToolCard, summarizeArgs } from "@/components/ToolCard";
 import { LiveTool } from "@/hooks/useChatStream";
+import { PendingApproval } from "@/lib/approvals";
 
 /** The reply being generated: thinking, tool calls as they run, then text. */
 export function LiveReply({
@@ -11,14 +13,18 @@ export function LiveReply({
   thinking,
   content,
   tools,
+  approvals,
   offline,
+  onAnswer,
   onStop,
 }: {
   model: string;
   thinking: string;
   content: string;
   tools: LiveTool[];
+  approvals: PendingApproval[];
   offline: boolean;
+  onAnswer: (callId: string, answer: ApprovalAnswer) => Promise<void>;
   onStop: () => void;
 }) {
   return (
@@ -64,10 +70,21 @@ export function LiveReply({
           ))}
         </div>
       )}
+      {approvals.length > 0 && (
+        <div className="mb-3 space-y-2">
+          {approvals.map((approval) => (
+            <ApprovalCard
+              key={approval.call_id}
+              approval={approval}
+              onAnswer={(answer) => onAnswer(approval.call_id, answer)}
+            />
+          ))}
+        </div>
+      )}
       {content ? (
         <MarkdownBody content={content} showCopy={false} />
       ) : (
-        !thinking && !tools.length && <p className="text-xs text-slate-400">Starting model…</p>
+        !thinking && !tools.length && !approvals.length && <p className="text-xs text-slate-400">Starting model…</p>
       )}
     </div>
   );

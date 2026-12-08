@@ -11,6 +11,9 @@ from app.tools.files_common import SKIP_DIRS
 
 router = APIRouter()
 
+# One listing never returns more than this, so a huge folder cannot stall the UI.
+MAX_TREE_ENTRIES = 2000
+
 
 class ProjectRootRequest(BaseModel):
     path: str = Field(..., min_length=1)
@@ -33,7 +36,11 @@ def _resolve_under_project(root: Path, relative: str) -> Path:
     return candidate
 
 
-def _list_project_tree(root: Path, relative: str = ".", depth: int = 2) -> list[dict]:
+def _list_project_tree(
+    root: Path, relative: str = ".", depth: int = 2, limit: int | None = None
+) -> tuple[list[dict], bool]:
+    """Entries under `relative`, folders first, plus whether the listing was cut at `limit`."""
+    limit = MAX_TREE_ENTRIES if limit is None else limit
     base = _resolve_under_project(root, relative)
     if not base.exists():
         raise HTTPException(status_code=404, detail="Path not found")
@@ -45,18 +52,25 @@ def _list_project_tree(root: Path, relative: str = ".", depth: int = 2) -> list[
                 "type": "file",
                 "size": base.stat().st_size,
             }
-        ]
+        ], False
 
     entries: list[dict] = []
+    truncated = False
 
     def walk(folder: Path, remaining: int) -> None:
+        nonlocal truncated
         try:
             children = sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
         except PermissionError:
             return
         for child in children:
+            if truncated:
+                return
             if child.name in SKIP_DIRS or child.name.startswith("."):
                 continue
+            if len(entries) >= limit:
+                truncated = True
+                return
             rel = str(child.relative_to(root)).replace("\\", "/")
             if child.is_dir():
                 entries.append({"name": child.name, "path": rel, "type": "dir"})
@@ -73,7 +87,7 @@ def _list_project_tree(root: Path, relative: str = ".", depth: int = 2) -> list[
                 )
 
     walk(base, max(depth, 0))
-    return entries
+    return entries, truncated
 
 
 @router.put("/sessions/{session_id}/project")
@@ -108,12 +122,13 @@ def session_project_tree(
     session: dict = Depends(get_owned_session),
 ):
     root = _project_root_for_session(session)
-    entries = _list_project_tree(root, path, depth=min(max(depth, 0), 4))
+    entries, truncated = _list_project_tree(root, path, depth=min(max(depth, 0), 4))
     return {
         "session_id": session_id,
         "project_root": str(root),
         "path": path,
         "entries": entries,
+        "truncated": truncated,
     }
 
 

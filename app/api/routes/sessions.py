@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agents.chat_loop import chat_loop
+from app.agents.chat_loop import chat_loop, clean_title
 from app.agents.errors import ChatBusy
-from app.api.deps import get_owned_session, resolve_user_id
+from app.api.deps import default_project_root, get_owned_session, resolve_user_id
+from app.llm.catalog import model_catalog
+from app.llm.profiles import resolve_llm_config
 from app.observability.metrics import metrics
+from app.runtime.approvals import approval_broker
 from app.storage.db import storage
 from app.storage.paths import paths
 
@@ -22,6 +26,20 @@ class SessionCreate(BaseModel):
     project_root: str | None = None
 
 
+class SessionUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    # "" or null clears the override.
+    model: str | None = Field(default=None, max_length=200)
+
+
+class ApprovalDecision(BaseModel):
+    allow: bool
+    # "chat" also allows this tool for the rest of the chat.
+    scope: Literal["once", "chat"] = "once"
+    # Shown to the model when the call is declined.
+    feedback: str | None = Field(default=None, max_length=500)
+
+
 class ChatRequest(BaseModel):
     content: str = ""
     attachments: list[str] = Field(default_factory=list)
@@ -29,13 +47,14 @@ class ChatRequest(BaseModel):
 
 @router.post("/sessions")
 def create_session(
+    http_request: Request,
     request: SessionCreate | None = None,
     user_id: str = Depends(resolve_user_id),
 ):
     if not storage.get_user(user_id):
         raise HTTPException(status_code=404, detail="User not found")
     title = request.title if request else "New chat"
-    project_root = request.project_root if request else None
+    project_root = (request.project_root if request else None) or default_project_root(http_request)
     try:
         return storage.create_session(user_id, title=title, project_root=project_root)
     except ValueError as exc:
@@ -93,7 +112,39 @@ def get_session(
 ):
     meta = paths.read_json(paths.meta_path(user_id, session_id), session)
     meta["project_root"] = session.get("project_root") or meta.get("project_root")
+    meta["model_override"] = session.get("model_override")
     return meta
+
+
+@router.patch("/sessions/{session_id}")
+async def update_session(
+    session_id: str,
+    body: SessionUpdate,
+    user_id: str = Depends(resolve_user_id),
+    session: dict = Depends(get_owned_session),
+):
+    """Rename a chat and/or pin it to a model. `model: ""` goes back to the profile's."""
+    fields = body.model_fields_set
+    if "model" in fields and body.model:
+        resolved = resolve_llm_config()
+        known = model_catalog.peek(resolved.provider, resolved.base_url, resolved.api_key)
+        # Only checked when a list is cached; an unreachable provider must not block a rename.
+        wanted = body.model.strip().removeprefix("azure/")
+        if known and wanted not in known:
+            raise HTTPException(status_code=400, detail=f"Unknown model: {body.model}")
+    if "title" in fields:
+        title = clean_title(body.title, "")
+        if not title:
+            raise HTTPException(status_code=400, detail="Title must not be empty")
+        storage.touch_session(session_id, title=title)
+    if "model" in fields:
+        storage.set_session_model(session_id, user_id, body.model)
+    updated = storage.get_session(session_id) or session
+    return {
+        "session_id": session_id,
+        "title": updated["title"],
+        "model_override": updated.get("model_override"),
+    }
 
 
 @router.get("/sessions/{session_id}/messages", dependencies=[Depends(get_owned_session)])
@@ -137,6 +188,28 @@ async def session_chat(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
+
+
+@router.get("/sessions/{session_id}/approvals", dependencies=[Depends(get_owned_session)])
+def pending_approvals(session_id: str):
+    """Questions the agent is waiting on, so a reloaded page can show them again."""
+    return {"approvals": approval_broker.pending(session_id)}
+
+
+@router.post(
+    "/sessions/{session_id}/approvals/{call_id}", dependencies=[Depends(get_owned_session)]
+)
+def decide_approval(session_id: str, call_id: str, body: ApprovalDecision):
+    resolved = approval_broker.resolve(
+        session_id,
+        call_id,
+        allow=body.allow,
+        scope=body.scope,
+        feedback=body.feedback,
+    )
+    if not resolved:
+        raise HTTPException(status_code=404, detail="Nothing is waiting for that approval.")
+    return {"resolved": True, "call_id": call_id}
 
 
 @router.post("/sessions/{session_id}/chat/cancel", dependencies=[Depends(get_owned_session)])

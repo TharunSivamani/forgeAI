@@ -75,6 +75,8 @@ async def _chat(args: argparse.Namespace) -> None:
     from app.cli.repl import ReplState, quiet_logging, run_repl
 
     quiet_logging()
+    if getattr(args, "yes", False):
+        settings.APPROVAL_MODE = "auto"
     storage.ensure_default_user()
     user_id = args.user or settings.DEFAULT_USER_ID
     project_root = _resolve_project(args.project)
@@ -98,12 +100,8 @@ async def _chat(args: argparse.Namespace) -> None:
         if project_root and session.get("project_root") != project_root:
             storage.set_project_root(session_id, user_id, project_root)
     else:
-        title = (args.message or Path(project_root).name or "CLI chat")[:48]
-        session = storage.create_session(
-            user_id,
-            title=title,
-            project_root=project_root,
-        )
+        # "New chat" is what lets the first reply name the chat.
+        session = storage.create_session(user_id, project_root=project_root)
         session_id = session["session_id"]
 
     state = ReplState(
@@ -220,7 +218,7 @@ async def _setup_async(args: argparse.Namespace) -> None:
     base_default = default_base_url(provider)
     base_url = _prompt("Base URL", base_default or "")
     api_key = None
-    if provider in {"openai", "anthropic", "vllm", "openai_compatible"}:
+    if provider in {"openai", "anthropic", "vllm", "openai_compatible", "azure"}:
         api_key = prompt_secret("API key")
     elif provider == "ollama":
         # Optional for remote Ollama proxies
@@ -405,6 +403,12 @@ def main(argv: list[str] | None = None) -> None:
     chat = sub.add_parser("chat", help="Interactive or one-shot chat loop")
     chat.add_argument("message", nargs="?", help="Optional one-shot message")
     chat.add_argument("--session", help="Existing session id")
+    chat.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Do not ask before write tools run (needed for one-shot messages, which cannot ask)",
+    )
     chat.add_argument(
         "-c",
         "--continue",

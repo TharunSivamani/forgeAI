@@ -54,6 +54,11 @@ class SearchTool(BaseTool):
 
             max_results = max(1, min(max_results, 10))
             results = await self._search_duckduckgo(query, max_results)
+            if not results:
+                raise RuntimeError(
+                    "No search results. DuckDuckGo may be blocking automated requests; "
+                    "try again later, or open a specific URL instead."
+                )
 
             return ToolResult(
                 success=True,
@@ -81,7 +86,8 @@ class SearchTool(BaseTool):
                 headers=headers,
             )
             response.raise_for_status()
-            html = response.text
+            # 202 is DuckDuckGo's bot check page, not results.
+            html = "" if response.status_code == 202 else response.text
 
         results: list[dict] = []
         pattern = re.compile(

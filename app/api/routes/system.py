@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from app.api.deps import resolve_user_id
+from app.api.deps import default_project_root, resolve_user_id
 from app.core.config import settings
 from app.observability.metrics import metrics
 from app.runtime.sandbox import sandbox_manager
@@ -27,6 +27,12 @@ async def root():
 @router.get("/health")
 async def health():
     return {"status": "healthy", "version": settings.APP_VERSION}
+
+
+@router.get("/system/defaults")
+async def system_defaults(request: Request):
+    """Values the UI pre-fills, such as the folder new chats open in."""
+    return {"project_root": default_project_root(request)}
 
 
 @router.post("/auth/session")

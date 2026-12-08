@@ -229,10 +229,14 @@ def summarize_args(args: dict) -> str:
     return _clip(json.dumps(args, default=str), 72)
 
 
+# Errors are what you need to read, so they get more room than normal output.
+ERROR_PREVIEW_WIDTH = 160
+
+
 def summarize_result(payload: dict) -> str:
     """One-line preview of a tool result."""
     if payload.get("error"):
-        return _clip(str(payload["error"]).replace("\n", " "), 72)
+        return _clip(str(payload["error"]).replace("\n", " "), ERROR_PREVIEW_WIDTH)
     output = payload.get("output")
     if isinstance(output, str):
         return _clip(output.replace("\n", " ").strip(), 72) or "(no output)"

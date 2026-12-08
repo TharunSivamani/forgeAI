@@ -27,6 +27,14 @@ forge chat "list files and summarize"
 - **One turn per chat:** a second request gets HTTP 409 until the first ends.
 - **Cancel:** `POST /sessions/{id}/chat/cancel` stops after the current step.
   Every tool call still gets a stored result, so the history stays valid.
+- **Approvals:** before `write_file`, `patch` or a `filesystem` write runs, the loop
+  pauses and waits for an answer (`APPROVAL_MODE`, `APPROVAL_TIMEOUT_SECONDS`). A denial
+  is stored as the tool result, so the model sees that nothing changed. A turn with no
+  one to ask declines.
+- **Stopped turns:** a turn you stop is closed. On the next message the model is not
+  shown the stopped calls or the "Generation stopped." filler, and a request that got
+  nowhere before the stop is left out whole. A request you denied and moved on from is
+  left out the same way. All of it stays in the stored chat.
 - **Retries:** transient provider errors are retried `LLM_MAX_RETRIES` times,
   but never after output has started streaming or after a read timeout.
 - **Errors:** a failed model call stores a short message with

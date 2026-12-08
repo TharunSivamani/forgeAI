@@ -33,3 +33,7 @@ os.environ["FORGE_HOME"] = _TEST_HOME
 os.environ["FORGEAI_CONFIG"] = _TEST_HOME
 # Tool tests run real commands on this machine, as the CLI does.
 os.environ["ALLOW_LOCAL_EXEC"] = "true"
+# Tests must not call out to a real model provider at startup.
+os.environ["MODEL_LIST_WARMUP"] = "false"
+# Tests that are not about approvals must not stop to wait for one.
+os.environ["APPROVAL_MODE"] = "auto"

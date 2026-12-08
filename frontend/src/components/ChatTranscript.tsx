@@ -5,6 +5,7 @@ import { Message, api } from "@/lib/api";
 import { CopyButton, MarkdownBody } from "@/components/MarkdownBody";
 import { ToolCard, summarizeArgs } from "@/components/ToolCard";
 import { formatTokens } from "@/lib/format";
+import { parseToolPayload, toolArguments } from "@/lib/tools";
 
 function pretty(content: string) {
   try {
@@ -13,26 +14,6 @@ function pretty(content: string) {
   } catch {
     return content;
   }
-}
-
-function parseToolPayload(content: string): {
-  success?: boolean;
-  output?: unknown;
-  error?: string | null;
-  metadata?: Record<string, unknown>;
-} | null {
-  try {
-    const parsed = JSON.parse(content);
-    if (parsed && typeof parsed === "object") return parsed as {
-      success?: boolean;
-      output?: unknown;
-      error?: string | null;
-      metadata?: Record<string, unknown>;
-    };
-  } catch {
-    // ignore
-  }
-  return null;
 }
 
 function describeTool(message: Message, args: Record<string, unknown>) {
@@ -50,23 +31,6 @@ function describeTool(message: Message, args: Record<string, unknown>) {
     output.slice(0, 80) ||
     (success ? "ok" : "failed");
   return { name, success, summary, diff, detail: pretty(message.content) };
-}
-
-/** Arguments of every tool call, keyed by call id. */
-function toolArguments(messages: Message[]): Map<string, Record<string, unknown>> {
-  const found = new Map<string, Record<string, unknown>>();
-  for (const message of messages) {
-    const calls = message.metadata?.tool_calls;
-    if (!Array.isArray(calls)) continue;
-    for (const call of calls as Array<{ id: string; function?: { arguments?: string } }>) {
-      try {
-        found.set(call.id, JSON.parse(call.function?.arguments || "{}"));
-      } catch {
-        // show the card without arguments
-      }
-    }
-  }
-  return found;
 }
 
 function ThinkingBlock({

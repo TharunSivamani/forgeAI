@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,7 @@ from app.api.middleware import BodyLimitMiddleware, RequestIdMiddleware
 from app.api.routes import files, llm, project, sessions, system, users
 from app.core.config import settings
 from app.core.logger import logger
+from app.llm.catalog import model_catalog
 from app.llm.profiles import resolve_llm_config
 from app.observability.metrics import metrics
 from app.runtime.sandbox import sandbox_manager
@@ -50,7 +52,11 @@ async def lifespan(_: FastAPI):
     log_configuration()
     metrics.incr("app.startup")
     storage.audit("startup", {"version": settings.APP_VERSION, "home": str(settings.forge_home)})
+    # Fill the model list in the background so the first page load already has it.
+    warmup = asyncio.create_task(model_catalog.warm()) if settings.MODEL_LIST_WARMUP else None
     yield
+    if warmup:
+        warmup.cancel()
 
 
 app = FastAPI(

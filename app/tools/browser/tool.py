@@ -176,8 +176,11 @@ class BrowserTool(BaseTool):
             )
 
         except Exception as e:
+            message = str(e)
+            if "Executable doesn't exist" in message:
+                message = "Browser is not installed. Run: playwright install chromium"
             return ToolResult(
                 success=False,
-                error=str(e),
+                error=message,
                 execution_time=time.perf_counter() - start,
             )

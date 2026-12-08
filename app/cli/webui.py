@@ -74,6 +74,9 @@ def cmd_ui(args) -> None:
 
     env = os.environ.copy()
     env["NEXT_PUBLIC_API_URL"] = api_url
+    # The API runs from the install folder, so tell it where you started: new chats open there.
+    env["HOST"] = api_host
+    env.setdefault("LAUNCH_DIR", str(Path.cwd()))
     # Windows-friendly process group handling
     creationflags = 0
     if sys.platform == "win32":

@@ -3,10 +3,13 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
+from app.llm.catalog import model_catalog
 from app.llm.profiles import (
     PROVIDERS,
     LLMProfile,
     default_base_url,
+    env_api_key,
     fetch_models_detailed,
     profile_public,
     profile_store,
@@ -111,6 +114,8 @@ async def list_llm_models(request: LLMModelsRequest):
         saved_url = profile.base_url or default_base_url(provider)
         if not api_key and same_destination(base_url or saved_url, saved_url):
             api_key = profile.api_key
+    # A blank key means "use the one from the environment" for the provider's own server.
+    api_key = api_key or env_api_key(provider, base_url or default_base_url(provider))
     models, error = await fetch_models_detailed(
         provider=provider,
         base_url=base_url,
@@ -122,4 +127,25 @@ async def list_llm_models(request: LLMModelsRequest):
         "models": models,
         "count": len(models),
         "error": error,
+    }
+
+
+@router.get("/llm/models")
+async def get_llm_models(profile: str | None = None, refresh: bool = False):
+    """
+    Cached model list with details (owner, context window, tool support) for a saved
+    profile, or the active one. `refresh=true` re-fetches now.
+    """
+    if profile and not profile_store.get_profile(profile):
+        raise HTTPException(status_code=404, detail="Profile not found")
+    resolved = resolve_llm_config(profile)
+    result = await model_catalog.get(
+        resolved.provider, resolved.base_url, resolved.api_key, refresh=refresh
+    )
+    return {
+        "profile": resolved.profile_name,
+        # Profiles may store "azure/<id>"; the list uses the bare id.
+        "current_model": resolved.model.removeprefix("azure/") if resolved.model else None,
+        "ttl_seconds": settings.MODEL_LIST_TTL_SECONDS,
+        **result.to_dict(),
     }
